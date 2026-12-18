@@ -1,0 +1,14 @@
+schema: spec-driven
+context: |
+  Sailvia（帆路）是规则分流客户端，首版仅面向 OpenWrt / iStoreOS，采用 LuCI + Mihomo。
+  保留 LuCI 全局主题、登录和权限；只定制 Sailvia 内容区。
+  核心目标：解释每条连接命中的规则、策略组和实际出口。
+  用简体中文编写项目文档，保留 OpenSpec 规定的 Markdown 标记。
+  先提案和验收条件，再实现；验证通过后归档并同步正式规格。
+rules:
+  proposal:
+    - 明确首版范围和非目标。
+  specs:
+    - 每条需求至少包含一个可验证场景。
+  tasks:
+    - 按依赖排序，包含回归和实机验收；通过后再勾选。

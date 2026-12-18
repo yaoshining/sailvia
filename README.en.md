@@ -40,6 +40,10 @@ scripts/                Repository-wide scripts
 
 See the [OpenWrt package layout](./docs/openwrt.md) (in Chinese) for details on the first release.
 
+## Project specifications
+
+Use [OpenSpec](./openspec/config.yaml) for product changes, design, tasks, and acceptance criteria. Current proposal: [OpenWrt MVP](./openspec/changes/bootstrap-openwrt-mvp/proposal.md). Archive after implementation and verification.
+
 ## Project status
 
 Sailvia is in the planning stage. No installable builds are available yet.

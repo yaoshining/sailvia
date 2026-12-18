@@ -40,6 +40,10 @@ scripts/                仓库通用脚本
 
 首版的软件包分工见 [OpenWrt 目录约定](./docs/openwrt.md)。
 
+## 项目规格
+
+功能、设计、任务和验收统一用 [OpenSpec](./openspec/config.yaml) 管理。当前提案：[OpenWrt 首版](./openspec/changes/bootstrap-openwrt-mvp/proposal.md)。实现和验收完成后再归档。
+
 ## 项目状态
 
 目前处于规划阶段，尚无可下载安装的版本。OpenWrt 优先，桌面和移动端在后续规划中。
