@@ -1,8 +1,11 @@
-# Sailvia · 帆路
+<h1 align="center">
+  <img src="./assets/logo-zh.svg" alt="Sailvia · 帆路" width="192">
+</h1>
 
-**每条连接，走哪儿，为什么。**
+<p align="center"><strong>每条连接，走哪儿，为什么。</strong></p>
+<p align="center">简体中文 · <a href="./README.en.md">English</a></p>
 
-Sailvia 是一个开发中的规则分流代理客户端。先做 OpenWrt，后续计划支持桌面和移动端。
+Sailvia（帆路）是一个开发中的规则分流代理客户端。先做 OpenWrt，后续计划支持桌面和移动端。
 
 当一台设备下载变慢，或者某个网站没走预期的出口，Sailvia 想回答三个问题：**命中了哪条规则？选中了哪个策略组？实际走了哪个节点？**
 
@@ -16,17 +19,3 @@ Sailvia 是一个开发中的规则分流代理客户端。先做 OpenWrt，后�
 ## 项目状态
 
 目前处于规划阶段，尚无可下载安装的版本。OpenWrt 优先，桌面和移动端在后续规划中。
-
----
-
-## English
-
-**See where each connection goes, and why.**
-
-Sailvia is a rule-based proxy client in development. It starts with OpenWrt, with desktop and mobile clients planned.
-
-When traffic takes an unexpected path, Sailvia aims to show the rule that matched, the policy group it selected, and the outbound proxy actually used.
-
-The initial OpenWrt release is planned around Mihomo and LuCI: import subscriptions, configure and reorder routing rules, inspect connection decisions, and roll back failed configuration updates.
-
-**Status:** Planning stage. No installable builds yet.
