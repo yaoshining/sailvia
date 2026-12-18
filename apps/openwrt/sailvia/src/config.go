@@ -52,11 +52,12 @@ type Snapshot struct {
 }
 
 type State struct {
-	Subscription Subscription
-	Active       *Snapshot
-	Previous     *Snapshot
-	Enabled      bool
-	Revision     uint64
+	PreferredNode string
+	Subscription  Subscription
+	Active        *Snapshot
+	Previous      *Snapshot
+	Enabled       bool
+	Revision      uint64
 }
 
 var (

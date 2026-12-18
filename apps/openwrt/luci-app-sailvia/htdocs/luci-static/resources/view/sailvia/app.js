@@ -145,6 +145,7 @@ return view.extend({
 	resetDraft: function() {
 		this.draft = JSON.parse(JSON.stringify(this.status.settings));
 		this.draft.rules = this.draft.rules || [];
+		this.draft.selected = this.status.preferredNode || this.draft.selected;
 		this.draftRevision = this.status.revision;
 		this.dirty = false;
 	},
@@ -297,10 +298,8 @@ return view.extend({
 		refresh.disabled = !self.canWrite || !current.imported;
 		var commit = button(current.running ? '切换节点' : '保存选择', function() {
 			if (!self.draft.selected) return self.note('请先选择有效节点', true);
-			if (current.running)
-				self.perform('select', [current.revision, self.draft.selected], '节点已切换。已有连接保留原出口。', true);
-			else
-				self.note('出口已选定。首次启用时会一起应用。');
+			self.perform('select', [current.revision, self.draft.selected], current.running ?
+				'节点已切换。已有连接保留原出口。' : '出口已保存。首次启用时会一起应用。', true);
 		}, true);
 		commit.disabled = !self.canWrite || !current.nodes.length;
 		var nodeCards = E('div', { class: 'sv-node-grid' }, current.nodes.map(function(node) {

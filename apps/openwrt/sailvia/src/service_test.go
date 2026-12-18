@@ -81,6 +81,20 @@ func TestSubscriptionRequiresConfirmation(t *testing.T) {
 	}
 }
 
+func TestSaveNodeWhileDisabled(t *testing.T) {
+	s := service{
+		state:     State{Subscription: Subscription{Nodes: subscriptionFixture(t)}},
+		statePath: filepath.Join(t.TempDir(), "state.json"),
+	}
+	if _, err := s.handle("select", input{Node: "Test HTTP"}); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := readState(s.statePath)
+	if err != nil || restored.PreferredNode != "Test HTTP" || restored.Active != nil || restored.Enabled {
+		t.Fatalf("selection did not persist independently of capture: %v", err)
+	}
+}
+
 func TestOrderAndGeoValidation(t *testing.T) {
 	s := Settings{Default: "direct", Selected: "Test SOCKS", Rules: []Rule{
 		{Kind: "SRC-IP-CIDR", Value: "192.0.2.28", Exit: "direct", Enabled: true},

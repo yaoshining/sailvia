@@ -28,6 +28,7 @@ type input struct {
 }
 
 type status struct {
+	PreferredNode    string     `json:"preferredNode"`
 	Enabled          bool       `json:"enabled"`
 	Running          bool       `json:"running"`
 	Revision         uint64     `json:"revision"`
@@ -49,6 +50,9 @@ func (s *service) getStatus(diagnostics bool) status {
 		Revision: s.state.Revision, Settings: Settings{Default: "direct", Rules: []Rule{}},
 		Nodes: nodeNames(s.state.Subscription.Nodes), Imported: s.state.Subscription.URL != "",
 		LastError: s.lastError,
+	}
+	if slices.Contains(view.Nodes, s.state.PreferredNode) {
+		view.PreferredNode = s.state.PreferredNode
 	}
 	if view.Imported {
 		view.Refreshed = &s.state.Subscription.Refreshed
@@ -77,6 +81,19 @@ func (s *service) getStatus(diagnostics bool) status {
 }
 
 func (s *service) changeSelection(node string) error {
+	if !s.state.Enabled {
+		if !slices.Contains(nodeNames(s.state.Subscription.Nodes), node) {
+			return errors.New("请选择已导入的有效节点")
+		}
+		next := s.state
+		next.PreferredNode = node
+		next.Revision++
+		if err := s.save(next); err != nil {
+			return s.record("保存出口", err)
+		}
+		s.lastError = nil
+		return nil
+	}
 	if s.active == nil || s.state.Active == nil || !s.state.Enabled ||
 		!slices.Contains(nodeNames(s.state.Active.Nodes), node) {
 		return errors.New("请先应用包含所选节点的配置")
@@ -98,6 +115,7 @@ func (s *service) changeSelection(node string) error {
 	snapshot.Revision = next.Revision
 	snapshot.Settings.Selected = node
 	next.Active = &snapshot
+	next.PreferredNode = node
 	next.Previous = old
 	if err := s.save(next); err != nil {
 		if old.Settings.Selected != "" && selectNode(old.Settings.Selected) == nil {
@@ -166,6 +184,7 @@ func (s *service) handle(method string, in input) (any, error) {
 			return map[string]any{"current": s.getStatus(false), "proposed": in.Settings, "revision": next.Revision}, nil
 		}
 		next.Previous, next.Active, next.Enabled = next.Active, candidate, true
+		next.PreferredNode = candidate.Settings.Selected
 		if err := s.apply(next); err != nil {
 			return nil, err
 		}
@@ -179,6 +198,7 @@ func (s *service) handle(method string, in input) (any, error) {
 			return nil, errors.New("没有上一份已应用的配置")
 		}
 		next.Active, next.Previous = next.Previous, next.Active
+		next.PreferredNode = next.Active.Settings.Selected
 		if !next.Enabled {
 			if err := s.save(next); err != nil {
 				return nil, s.record("回滚", err)
