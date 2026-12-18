@@ -8,6 +8,16 @@ pkg=/sailvia-test
 service=/usr/libexec/sailvia/sailvia
 mkdir -p /var/lock /var/run /var/opkg-lists
 
+network_config_snapshot() {
+	for file in /etc/config/network /etc/config/firewall; do
+		if [ -f "$file" ]; then
+			sha256sum "$file"
+		else
+			printf 'absent %s\n' "$file"
+		fi
+	done
+}
+
 install_packages() {
 	# Keep package maintainer actions within this disposable root. Start the
 	# daemons explicitly below because the smoke-test root has no procd PID 1.
@@ -23,7 +33,7 @@ install_packages() {
 					echo 'The stock iStoreOS fixture must use fw3' >&2
 					return 1
 				fi
-				sha256sum /etc/config/network /etc/config/firewall > /tmp/sailvia-network-config
+				network_config_snapshot > /tmp/sailvia-network-config
 			else
 				opkg update
 			fi
@@ -56,7 +66,11 @@ runtime() {
 	ubus_pid=$!
 	rpcd_pid=
 	service_pid=
-	trap '[ -z "$service_pid" ] || kill "$service_pid" 2>/dev/null || :;
+	trap 'rc=$?;
+		if [ "$rc" -ne 0 ]; then
+			cat /tmp/sailvia-ubusd.log /tmp/sailvia-rpcd.log /tmp/sailvia-service.log >&2 || :;
+		fi;
+		[ -z "$service_pid" ] || kill "$service_pid" 2>/dev/null || :;
 		[ -z "$rpcd_pid" ] || kill "$rpcd_pid" 2>/dev/null || :;
 		kill "$ubus_pid" 2>/dev/null || :' EXIT
 	for n in 1 2 3 4 5; do
@@ -119,7 +133,9 @@ remove_packages() {
 	test ! -e /www/luci-static/resources/view/sailvia/app.js
 	test ! -e /usr/share/rpcd/acl.d/luci-app-sailvia.json
 	if [ "$preview" = 1 ]; then
-		sha256sum -c /tmp/sailvia-network-config
+		network_config_snapshot > /tmp/sailvia-network-config-after
+		cmp /tmp/sailvia-network-config /tmp/sailvia-network-config-after
+		echo 'PASS: network and firewall configuration preserved'
 	fi
 	echo 'PASS: both packages and their LuCI and service payloads removed'
 }
