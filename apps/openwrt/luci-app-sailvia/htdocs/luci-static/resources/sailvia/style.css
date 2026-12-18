@@ -1,0 +1,198 @@
+.sailvia {
+	--sv-panel: var(--background-color-high, #fff);
+	--sv-line: var(--border-color-medium, #dce4f1);
+	--sv-accent: #255ce6;
+	--sv-path: #edf4ff;
+	--sv-muted: #596981;
+	color: inherit;
+}
+@media (prefers-color-scheme: dark) {
+	.sailvia {
+		--sv-panel: var(--background-color-high, #1a2436);
+		--sv-line: var(--border-color-medium, #35445e);
+		--sv-accent: #89adff;
+		--sv-path: #1c3459;
+		--sv-muted: #a7b7cf;
+	}
+}
+.sailvia .sv-top, .sailvia .sv-card {
+	background: var(--sv-panel);
+	border: 1px solid var(--sv-line);
+	border-radius: 14px;
+	padding: clamp(12px, 2vw, 24px);
+}
+.sailvia .sv-top, .sailvia .sv-between, .sailvia .sv-actions, .sailvia .sv-form {
+	display: flex;
+	gap: 12px;
+	align-items: center;
+	flex-wrap: wrap;
+}
+.sailvia .sv-top { gap: 10px 22px; justify-content: space-between; }
+.sailvia .sv-between { justify-content: space-between; }
+.sailvia .sv-brand { display: inline-flex; align-items: center; gap: 8px; font-size: 1.5rem; }
+.sailvia .sv-brand img { width: 32px; height: 32px; }
+.sailvia .sv-nav { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.sailvia a { color: var(--sv-accent); }
+.sailvia .sv-nav a { display: block; color: inherit; padding: 8px 4px; text-decoration: none; }
+.sailvia .sv-nav a[aria-current] { color: var(--sv-accent); border-bottom: 3px solid currentColor; font-weight: 700; }
+.sailvia .sv-health { white-space: nowrap; color: var(--sv-muted); }
+.sailvia .sv-content { display: grid; gap: 16px; margin-top: 16px; }
+.sailvia .sv-card { min-width: 0; }
+.sailvia .sv-card h3 { margin: 0 0 14px; }
+.sailvia .sv-metrics, .sailvia .sv-columns, .sailvia .sv-path { display: grid; gap: 12px; }
+.sailvia .sv-metrics { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+.sailvia .sv-metrics strong { display: block; margin-top: 5px; font-size: 1.25rem; }
+.sailvia .sv-metrics span, .sailvia .sv-path span, .sailvia .sv-muted { color: var(--sv-muted); }
+.sailvia.sv-columns, .sailvia .sv-columns { grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); }
+.sailvia .sv-links, .sailvia .sv-nodes { padding-left: 18px; }
+.sailvia .sv-links li, .sailvia .sv-nodes li { margin: 8px 0; }
+.sailvia .sv-path {
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	list-style: none;
+	background: var(--sv-path);
+	border: 1px solid var(--sv-line);
+	border-radius: 12px;
+	margin: 12px 0;
+	padding: 14px;
+}
+.sailvia .sv-path li { overflow-wrap: anywhere; }
+.sailvia .sv-path strong { display: block; margin-top: 5px; }
+.sailvia .sv-field { display: grid; gap: 4px; max-width: 100%; }
+.sailvia input:not([type=checkbox]), .sailvia select { min-width: 0; max-width: 100%; padding: 6px 8px; }
+.sailvia .sv-form { align-items: end; }
+.sailvia .sv-button {
+	border: 1px solid var(--sv-line);
+	background: var(--sv-panel);
+	color: inherit;
+	padding: 6px 10px;
+	border-radius: 8px;
+	cursor: pointer;
+}
+.sailvia .sv-primary { background: #255ce6; color: #fff; border-color: #255ce6; }
+.sailvia button:disabled { opacity: .55; cursor: default; }
+.sailvia .sv-feedback:not(:empty) { padding: 8px 0; }
+.sailvia .sv-error { color: #c24826; }
+.sailvia .sv-rule { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; padding: 10px; border: 1px solid var(--sv-line); margin-bottom: 10px; }
+.sailvia .sv-table { overflow: auto; min-width: 0; }
+.sailvia .sv-connections { width: 100%; border-collapse: collapse; }
+.sailvia .sv-connections th, .sailvia .sv-connections td { padding: 8px; text-align: left; border-bottom: 1px solid var(--sv-line); }
+.sailvia .sv-connections td { overflow-wrap: anywhere; }
+.sailvia .sv-connections small { display: block; padding-top: 4px; }
+.sailvia .sv-selected { background: var(--sv-path); }
+.sailvia .sv-inspector { display: grid; grid-template-columns: minmax(0, 2fr) minmax(220px, 1fr); gap: 12px; }
+.sailvia .sv-detail { border: 1px solid var(--sv-line); border-radius: 12px; padding: 12px; min-width: 0; overflow-wrap: anywhere; }
+.sailvia .sv-detail .sv-path { grid-template-columns: 1fr; }
+@media (max-width: 760px) {
+	.sailvia .sv-inspector { grid-template-columns: 1fr; }
+	.sailvia .sv-detail { grid-row: 1; }
+	.sailvia .sv-path { grid-template-columns: 1fr 1fr; }
+	.sailvia .sv-connections th:nth-child(2), .sailvia .sv-connections td:nth-child(2),
+	.sailvia .sv-connections th:nth-child(3), .sailvia .sv-connections td:nth-child(3) { display: none; }
+}
+@media (max-width: 400px) {
+	.sailvia .sv-connections th:nth-child(5), .sailvia .sv-connections td:nth-child(5) { display: none; }
+}
+
+.sailvia {
+	--sv-surface: #f1f4f9;
+	--sv-green: #087b65;
+	--sv-dot: #cbdcfd;
+	color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+	.sailvia {
+		--sv-surface: #202734;
+		--sv-green: #42c9a5;
+		--sv-dot: #34527a;
+	}
+}
+.sailvia .sv-top { box-shadow: 0 8px 20px rgb(18 40 80 / 7%); }
+.sailvia .sv-compact-nav, .sailvia .sv-mobile { display: none; }
+.sailvia .sv-card p { margin: 8px 0; }
+.sailvia .sv-metrics {
+	position: relative;
+	overflow: hidden;
+	gap: 16px;
+	background: linear-gradient(112deg, var(--sv-panel) 50%, var(--sv-path));
+}
+.sailvia .sv-metrics > div { border-inline-end: 1px solid var(--sv-line); z-index: 1; }
+.sailvia .sv-metrics > div:last-child { border: 0; }
+.sailvia .sv-metrics::after {
+	content: '';
+	position: absolute;
+	inset: 0;
+	opacity: .13;
+	background: url(logo.svg) right 22px center / 100px auto no-repeat;
+	pointer-events: none;
+}
+.sailvia .sv-live { position: relative; }
+.sailvia .sv-live > a { position: absolute; inset-inline-end: 20px; top: 21px; }
+.sailvia .sv-stack { display: grid; gap: 14px; align-content: start; }
+.sailvia .sv-two-pane, .sailvia .sv-node-layout { display: grid; gap: 14px; align-items: start; }
+.sailvia .sv-two-pane { grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); }
+.sailvia .sv-node-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 2.3fr); }
+.sailvia .sv-steps, .sailvia .sv-checks { list-style: none; margin: 0; padding: 0; }
+.sailvia .sv-steps li, .sailvia .sv-checks li { border-top: 1px solid var(--sv-line); padding: 12px 0; }
+.sailvia .sv-steps li { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 12px; }
+.sailvia .sv-steps small { display: block; margin-top: 5px; color: var(--sv-muted); }
+.sailvia .sv-badge { display: inline-block; color: var(--sv-accent); background: var(--sv-path); padding: 3px 8px; border-radius: 8px; font-size: .8rem; }
+.sailvia .sv-empty, .sailvia .sv-notice { border-radius: 9px; padding: 12px 14px; background: var(--sv-surface); }
+.sailvia .sv-empty { color: var(--sv-muted); }
+.sailvia .sv-green { color: var(--sv-green); }
+.sailvia .sv-end { justify-content: flex-end; margin-top: 12px; }
+.sailvia .sv-modal { display: grid; gap: 8px; }
+.sailvia .sv-modal .sv-field > input { width: 100%; }
+.sailvia.sv-preview { margin-top: 12px; }
+.sailvia .sv-active-group { display: flex; align-items: center; gap: 10px; padding: 12px; background: var(--sv-path); border-radius: 8px; border-inline-start: 3px solid var(--sv-accent); }
+.sailvia .sv-node-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 10px; margin: 12px 0; }
+.sailvia .sv-node { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--sv-line); border-radius: 10px; overflow-wrap: anywhere; }
+.sailvia .sv-node:has(input:checked) { border-color: var(--sv-accent); background: var(--sv-path); color: var(--sv-accent); }
+.sailvia .sv-rule-default { padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--sv-line); }
+.sailvia .sv-rule-table th { background: var(--sv-surface); }
+.sailvia .sv-connection-card { padding: 0; overflow: hidden; }
+.sailvia .sv-list-controls { padding: 16px; }
+.sailvia .sv-list-controls h3 { margin: 0; }
+.sailvia .sv-filters { margin-top: 12px; }
+.sailvia .sv-target { flex: 1 1 180px; }
+.sailvia .sv-list-panel > p, .sailvia .sv-list-panel .sv-empty, .sailvia .sv-connection-card .sv-connection-foot { margin-inline: 16px; }
+.sailvia .sv-live-table th { background: var(--sv-surface); font-weight: 600; }
+.sailvia .sv-live-table th:first-child, .sailvia .sv-live-table td:first-child { padding-inline-start: 16px; }
+.sailvia .sv-live-table .sv-button { padding: 0; font-weight: 700; text-align: left; border: 0; background: none; }
+.sailvia .sv-live-table .sv-selected td:first-child { box-shadow: inset 3px 0 var(--sv-accent); }
+.sailvia .sv-path {
+	background-color: var(--sv-path);
+	background-image: radial-gradient(var(--sv-dot) 1px, transparent 1px);
+	background-size: 13px 13px;
+	padding: 16px;
+}
+.sailvia .sv-path li { min-width: 0; border-inline-start: 2px solid var(--sv-accent); padding-inline-start: 8px; }
+.sailvia .sv-path li:last-child { border-color: #ef7d45; }
+.sailvia .sv-detail { border-width: 1px 0 0 1px; border-radius: 0; padding: 16px; background: var(--sv-panel); }
+.sailvia .sv-detail .sv-path { gap: 20px; }
+.sailvia .sv-detail h4 { margin: 4px 0; }
+.sailvia .sv-traffic { display: grid; gap: 9px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.sailvia .sv-traffic dd { margin: 0; font-weight: 700; }
+
+@media (max-width: 840px) {
+	.sailvia .sv-two-pane, .sailvia .sv-node-layout { grid-template-columns: 1fr; }
+	.sailvia .sv-nav { display: none; }
+	.sailvia .sv-compact-nav { display: block; color: var(--sv-accent); }
+	.sailvia .sv-top { gap: 8px; padding: 12px; }
+	.sailvia .sv-brand { font-size: 1.1rem; }
+	.sailvia .sv-brand img { width: 24px; height: 24px; }
+}
+@media (max-width: 760px) {
+	.sailvia .sv-mobile { display: block; color: var(--sv-muted); padding: 4px 0 0; }
+	.sailvia .sv-live-table thead, .sailvia .sv-live-table td:not(:first-child), .sailvia .sv-live-table .sv-desktop { display: none; }
+	.sailvia .sv-detail-open .sv-list-controls, .sailvia .sv-detail-open .sv-list-panel { display: none; }
+	.sailvia .sv-detail { border: 0; }
+	.sailvia .sv-target { flex-basis: 100%; width: 100%; }
+	.sailvia .sv-live-table td:first-child { padding-block: 12px; }
+}
+@media (max-width: 420px) {
+	.sailvia .sv-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+	.sailvia .sv-metrics > div:nth-child(even) { border: 0; }
+	.sailvia .sv-health { font-size: .75rem; }
+	.sailvia .sv-steps li { grid-template-columns: auto 1fr; }
+	.sailvia .sv-steps li a { grid-column: 2; }
+}

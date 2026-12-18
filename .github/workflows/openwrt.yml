@@ -1,0 +1,58 @@
+name: OpenWrt packages
+
+on:
+  pull_request:
+    paths:
+      - apps/openwrt/**
+      - shared/**
+      - scripts/openwrt-*.sh
+      - .github/workflows/openwrt.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  openwrt:
+    name: OpenWrt x86/64 (${{ matrix.format }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        format: [ipk, apk]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12'
+          cache-dependency-path: apps/openwrt/sailvia/src/go.sum
+      - name: Install SDK host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential e2fsprogs gawk gettext libncurses-dev libssl-dev rsync zstd
+      - name: Check LuCI JavaScript
+        run: node --check apps/openwrt/luci-app-sailvia/htdocs/luci-static/resources/view/sailvia/app.js
+      - name: Build both packages with the matching SDK
+        run: scripts/openwrt-build.sh "${{ matrix.format }}" "$RUNNER_TEMP/sdk" "$RUNNER_TEMP/packages"
+      - name: Test backend with the pinned Mihomo core
+        working-directory: apps/openwrt/sailvia/src
+        run: |
+          gzip -dc "$RUNNER_TEMP/sdk/dl/mihomo-linux-amd64-v1-v1.19.29.gz" > "$RUNNER_TEMP/mihomo"
+          chmod +x "$RUNNER_TEMP/mihomo"
+          TEST_MIHOMO="$RUNNER_TEMP/mihomo" go test -race -v ./...
+      - name: Install and remove in an isolated OpenWrt root
+        run: |
+          root="$RUNNER_TEMP/openwrt-root"
+          sudo scripts/openwrt-rootfs.sh "${{ matrix.format }}" "$root"
+          sudo tar -C "$root" -cf - . | docker import - sailvia-openwrt:smoke
+          docker run --rm --cap-add NET_ADMIN \
+            --mount "type=bind,src=$RUNNER_TEMP/packages,dst=/sailvia-test,readonly" \
+            --mount "type=bind,src=$PWD/scripts/openwrt-install-smoke.sh,dst=/smoke.sh,readonly" \
+            sailvia-openwrt:smoke /bin/sh /smoke.sh "${{ matrix.format }}"
+      - name: Upload experimental build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sailvia-openwrt-x86-64-${{ matrix.format }}
+          path: ${{ runner.temp }}/packages/
+          if-no-files-found: error
