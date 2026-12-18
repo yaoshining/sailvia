@@ -347,14 +347,19 @@ type result struct {
 func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	method := strings.TrimPrefix(r.URL.Path, "/")
-	var in input
+	// LuCI sends this metadata through the rpcd exec plugin. rpcd enforces
+	// the ACL, so only the application parameters reach the service.
+	var request struct {
+		input
+		RPCSession json.RawMessage `json:"ubus_rpc_session"`
+	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<10))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&in); err != nil && err != io.EOF {
+	if err := decoder.Decode(&request); err != nil && err != io.EOF {
 		_ = json.NewEncoder(w).Encode(result{Error: "请求格式无效"})
 		return
 	}
-	data, err := s.handle(method, in)
+	data, err := s.handle(method, request.input)
 	out := result{OK: err == nil, Data: data}
 	if err != nil {
 		out.Error = err.Error()

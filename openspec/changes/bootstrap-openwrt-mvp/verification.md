@@ -27,7 +27,7 @@
 
 - 基线为官方 E20C `22.03.7-2025051615` 根文件系统，镜像 SHA-256 为 `3da09ece95c7934c5b60fe3a16e2fdc8f7580f8fd23369c6d062bb5203cf5cdb`。厂商发布物提供 ImageBuilder 及清单。本项目用固定的 iStoreOS 22.03 `ipkg-build` 打包静态 ARM64 执行文件，因此无需套用上游 24.10/25.12 的 musl 或内核模块 ABI。 [官方发布元数据](https://fw.koolcenter.com/iStoreOS-22.03/e20c/version.latest) · [rk35xx 清单](https://fw.koolcenter.com/iStoreOS-22.03/ib/rk35xx/istoreos-rockchip-rk35xx.manifest)
 - 镜像与目标 E20C 的只读记录匹配 `aarch64_cortex-a53`、LuCI `git-24.339.46321-5f9267c`、rpcd `2022-12-15-7de4820c-2`、fw3 `2022-02-17-4cd7d4f3-5` 和 Linux `5.10.221`。目标设备的完整固件构建日期以现场记录为准。
-- 原生 opkg 离线安装与卸载在官方 ARM64 根文件系统中经 QEMU 用户态运行。测试检查包数据库、LuCI 菜单和 ACL、Mihomo 版本、rpcd 状态、允许配置预览、明确拒绝启用，以及网络和防火墙配置文件的校验值。界面预览里的接管禁用无法经 RPC 或已保存的配置解除。 [iStoreOS 22.03/24.10 防火墙切换说明](https://github.com/istoreos/istoreos/discussions/2351)
+- 原生 opkg 离线安装与卸载在官方 ARM64 根文件系统中经 QEMU 用户态运行。测试检查包数据库、LuCI 菜单和 ACL、Mihomo 版本、rpcd 状态和 LuCI 会话信封、允许配置预览、明确拒绝启用，以及网络和防火墙配置文件的校验值。界面预览里的接管禁用无法经 RPC 或已保存的配置解除。 [iStoreOS 22.03/24.10 防火墙切换说明](https://github.com/istoreos/istoreos/discussions/2351)
 
 ## iStoreOS 真机验收标准
 

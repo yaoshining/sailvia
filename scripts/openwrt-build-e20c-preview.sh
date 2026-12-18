@@ -9,7 +9,7 @@ out=$(cd "$2" && pwd)
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 
-version='0.1.0~preview1-1'
+version='0.1.0~preview1-2'
 arch=aarch64_cortex-a53
 mihomo=mihomo-linux-arm64-v1.19.29.gz
 builder=70c58da3670c1f3f983cacd2bda3c4335bb56173
@@ -107,6 +107,7 @@ done
 cat > "$out/BUILD.txt" <<BUILD
 Radxa E20C (rockchip/rk35xx), iStoreOS 22.03.7-2025051615
 opkg: $arch and all
+Package version: $version
 Visual preview. Traffic capture is locked in the service binary.
 Firmware reference: https://fw.koolcenter.com/iStoreOS-22.03/e20c/version.latest
 Package tool: https://github.com/istoreos/istoreos/blob/$builder/scripts/ipkg-build

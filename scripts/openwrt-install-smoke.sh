@@ -87,18 +87,26 @@ runtime() {
 		fi
 		sleep 1
 	done
-	status=$(ubus call sailvia status '{}')
+	status=$(ubus call sailvia status)
 	[ "$(printf '%s' "$status" | jsonfilter -e '@.ok')" = true ]
 	[ "$(printf '%s' "$status" | jsonfilter -e '@.data.enabled')" = false ]
 	[ "$(printf '%s' "$status" | jsonfilter -e '@.data.running')" = false ]
 	[ ! -S /var/run/sailvia/mihomo.sock ]
 	if [ "$preview" = 1 ]; then
 		[ "$(printf '%s' "$status" | jsonfilter -e '@.data.captureAvailable')" = false ]
+		session_envelope='{"ubus_rpc_session":"00000000000000000000000000000000"}'
+		[ "$(ubus call sailvia status "$session_envelope" | jsonfilter -e '@.ok')" = true ]
+		plugin=/usr/libexec/rpcd/sailvia
+		[ "$(printf '%s' "$session_envelope" | "$plugin" call status | jsonfilter -e '@.ok')" = true ]
+		unknown='{"ubus_rpc_session":"00000000000000000000000000000000","extra":true}'
+		[ "$(printf '%s' "$unknown" | "$plugin" call status | jsonfilter -e '@.error')" = '请求格式无效' ]
 		apply=$(ubus call sailvia apply '{"revision":0,"settings":{"device":"192.0.2.28","default":"direct","rules":[],"selected":""}}')
 		[ "$(printf '%s' "$apply" | jsonfilter -e '@.ok')" = false ]
 		printf '%s' "$apply" | jsonfilter -e '@.error' | grep '流量接管已锁定'
-		check=$(ubus call sailvia preview '{"revision":0,"settings":{"device":"192.0.2.28","default":"direct","rules":[],"selected":""}}')
+		check=$(ubus call sailvia preview '{"ubus_rpc_session":"00000000000000000000000000000000","revision":0,"settings":{"device":"192.0.2.28","default":"direct","rules":[],"selected":""}}')
 		[ "$(printf '%s' "$check" | jsonfilter -e '@.ok')" = true ]
+		[ "$(printf '%s' "$check" | jsonfilter -e '@.data.proposed.device')" = 192.0.2.28 ]
+		echo 'PASS: stock rpcd accepts the LuCI session envelope and keeps strict application parameters'
 		[ ! -S /var/run/sailvia/mihomo.sock ]
 		test ! -e /etc/sailvia/state.json
 		test -f /www/luci-static/resources/luci.js
