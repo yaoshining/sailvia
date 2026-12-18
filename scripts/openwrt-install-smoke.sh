@@ -3,6 +3,7 @@ set -eu
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 format=$1
 action=${2:-all}
+preview=${SAILVIA_E20C_PREVIEW:-0}
 pkg=/sailvia-test
 service=/usr/libexec/sailvia/sailvia
 mkdir -p /var/lock /var/run /var/opkg-lists
@@ -13,7 +14,19 @@ install_packages() {
 	export IPKG_INSTROOT=/
 	case "$format" in
 		ipk)
-			opkg update
+			if [ "$preview" = 1 ]; then
+				opkg print-architecture | grep -E '^arch aarch64_cortex-a53 [0-9]+$'
+				for name in libc luci-base rpcd rpcd-mod-luci ca-bundle firewall kernel; do
+					opkg status "$name" | grep -E '^(Package|Version|Architecture|Status):'
+				done
+				if opkg list-installed | grep -E '^(firewall4|nftables|nftables-json) '; then
+					echo 'The stock iStoreOS fixture must use fw3' >&2
+					return 1
+				fi
+				sha256sum /etc/config/network /etc/config/firewall > /tmp/sailvia-network-config
+			else
+				opkg update
+			fi
 			opkg install "$pkg"/sailvia_*.ipk "$pkg"/luci-app-sailvia_*.ipk
 			opkg status sailvia > /tmp/sailvia-installed
 			opkg status luci-app-sailvia >> /tmp/sailvia-installed
@@ -65,6 +78,20 @@ runtime() {
 	[ "$(printf '%s' "$status" | jsonfilter -e '@.data.enabled')" = false ]
 	[ "$(printf '%s' "$status" | jsonfilter -e '@.data.running')" = false ]
 	[ ! -S /var/run/sailvia/mihomo.sock ]
+	if [ "$preview" = 1 ]; then
+		[ "$(printf '%s' "$status" | jsonfilter -e '@.data.captureAvailable')" = false ]
+		apply=$(ubus call sailvia apply '{"revision":0,"settings":{"device":"192.0.2.28","default":"direct","rules":[],"selected":""}}')
+		[ "$(printf '%s' "$apply" | jsonfilter -e '@.ok')" = false ]
+		printf '%s' "$apply" | jsonfilter -e '@.error' | grep '流量接管已锁定'
+		check=$(ubus call sailvia preview '{"revision":0,"settings":{"device":"192.0.2.28","default":"direct","rules":[],"selected":""}}')
+		[ "$(printf '%s' "$check" | jsonfilter -e '@.ok')" = true ]
+		[ ! -S /var/run/sailvia/mihomo.sock ]
+		test ! -e /etc/sailvia/state.json
+		test -f /www/luci-static/resources/luci.js
+		grep -q 'hasViewPermission' /www/luci-static/resources/luci.js
+		grep -q 'sailvia/app' /usr/share/luci/menu.d/luci-app-sailvia.json
+		echo 'PASS: E20C preview rejects apply through native rpcd, creates no active state and starts no core'
+	fi
 	guest='{"ubus_rpc_session":"00000000000000000000000000000000","scope":"ubus","object":"sailvia","function":"apply"}'
 	[ "$(ubus call session access "$guest" | jsonfilter -e '@.access')" = false ]
 	echo 'PASS: rpcd registered Sailvia, default capture is disabled, guest cannot apply'
@@ -91,6 +118,9 @@ remove_packages() {
 	test ! -e /usr/libexec/rpcd/sailvia
 	test ! -e /www/luci-static/resources/view/sailvia/app.js
 	test ! -e /usr/share/rpcd/acl.d/luci-app-sailvia.json
+	if [ "$preview" = 1 ]; then
+		sha256sum -c /tmp/sailvia-network-config
+	fi
 	echo 'PASS: both packages and their LuCI and service payloads removed'
 }
 

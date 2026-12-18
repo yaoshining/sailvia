@@ -206,6 +206,9 @@ func ownsListeners(pid int) bool {
 type preflightError struct{ error }
 
 func (s *service) stopRuntime() error {
+	if buildMode != "full" {
+		return nil
+	}
 	if e := s.active; e != nil {
 		_ = e.cmd.Process.Signal(syscall.SIGTERM)
 		select {

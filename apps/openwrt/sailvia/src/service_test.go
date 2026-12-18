@@ -208,3 +208,28 @@ func TestNftSyntax(t *testing.T) {
 		t.Fatalf("nft rule validation: %v", details)
 	}
 }
+
+func TestVisualPreviewRejectsCaptureEvenWithSavedState(t *testing.T) {
+	mode := buildMode
+	buildMode = "visual-preview"
+	t.Cleanup(func() { buildMode = mode })
+	s := service{
+		state: State{Active: &Snapshot{Revision: 1}, Enabled: true},
+		transition: func(*Snapshot) error {
+			t.Fatal("preview invoked a network transition")
+			return nil
+		},
+	}
+	status := s.getStatus(true)
+	if status.CaptureAvailable || status.Enabled || status.Running {
+		t.Fatalf("preview reports capture: %+v", status)
+	}
+	for _, op := range []string{"apply", "disable", "rollback"} {
+		if _, err := s.handle(op, input{}); err == nil || err.Error() != previewOnlyMessage {
+			t.Fatalf("%s did not return the preview lock: %v", op, err)
+		}
+	}
+	if err := s.stopRuntime(); err != nil {
+		t.Fatal(err)
+	}
+}

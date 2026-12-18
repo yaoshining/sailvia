@@ -6,7 +6,7 @@
 | --- | --- | --- | --- | --- |
 | OpenWrt 24.10.6 官方 SDK | x86/64 | opkg | `sailvia`、`luci-app-sailvia`（.ipk） | Mihomo v1.19.29，amd64 v1 |
 | OpenWrt 25.12.0 官方 SDK | x86/64 | apk | `sailvia`、`luci-app-sailvia`（.apk） | Mihomo v1.19.29，amd64 v1 |
-| iStoreOS 实机 | 待记录 | 待记录 | 按实机选择 | 待验收 |
+| iStoreOS 22.03.7-2025051615 官方 E20C 镜像 | rockchip/rk35xx · aarch64_cortex-a53 | opkg | `sailvia`、`luci-app-sailvia`（.ipk 界面预览） | Mihomo v1.19.29，ARM64 |\n| iStoreOS 实机 | 待记录 | 待记录 | 按实机选择 | 待验收 |
 
 对应 SDK 与实测根文件系统均校验 SHA-256。矩阵选择 x86/64 建立两种打包的可重现基线。固件下载目录见 [OpenWrt 24.10.6](https://downloads.openwrt.org/releases/24.10.6/targets/x86/64/) 和 [OpenWrt 25.12.0](https://downloads.openwrt.org/releases/25.12.0/targets/x86/64/)。
 
@@ -22,6 +22,12 @@
 - 固定 SDK 各构建两件 0.1.0-r1 软件包，`SHA256SUMS` 校验通过。原生 opkg 和 apk 均在对应官方 x86/64 根文件系统中安装两件包并卸载，核对软件包记录、Mihomo v1.19.29、LuCI 页面、ACL、服务脚本的安装与移除。
 - Go 竞态检查通过。无头 Chromium 使用虚构连接验证五页导航、窄屏连接详情、暂停、筛选与样式作用域。截图按 [Open Pencil 导出图](../../../docs/design/openwrt/) 对照；真实 iStoreOS 主题与 PassWall 2 仍待验收。
 - 本地云端 chroot 允许原生包操作，限制独立创建 ubus Unix 套接字及 nftables Netlink。GitHub Actions 流程在隔离容器中额外检查 rpcd、默认停用状态和来宾权限。接管与回滚的实机数据面检查仍待完成。
+
+## E20C 界面预览验收
+
+- 基线为官方 E20C `22.03.7-2025051615` 根文件系统，镜像 SHA-256 为 `3da09ece95c7934c5b60fe3a16e2fdc8f7580f8fd23369c6d062bb5203cf5cdb`。厂商发布物提供 ImageBuilder 及清单。本项目用固定的 iStoreOS 22.03 `ipkg-build` 打包静态 ARM64 执行文件，因此无需套用上游 24.10/25.12 的 musl 或内核模块 ABI。 [官方发布元数据](https://fw.koolcenter.com/iStoreOS-22.03/e20c/version.latest) · [rk35xx 清单](https://fw.koolcenter.com/iStoreOS-22.03/ib/rk35xx/istoreos-rockchip-rk35xx.manifest)
+- 镜像与目标 E20C 的只读记录匹配 `aarch64_cortex-a53`、LuCI `git-24.339.46321-5f9267c`、rpcd `2022-12-15-7de4820c-2`、fw3 `2022-02-17-4cd7d4f3-5` 和 Linux `5.10.221`。目标设备的完整固件构建日期以现场记录为准。
+- 原生 opkg 离线安装与卸载在官方 ARM64 根文件系统中经 QEMU 用户态运行。测试检查包数据库、LuCI 菜单和 ACL、Mihomo 版本、rpcd 状态、允许配置预览、明确拒绝启用，以及网络和防火墙配置文件的校验值。界面预览里的接管禁用无法经 RPC 或已保存的配置解除。 [iStoreOS 22.03/24.10 防火墙切换说明](https://github.com/istoreos/istoreos/discussions/2351)
 
 ## iStoreOS 真机验收标准
 

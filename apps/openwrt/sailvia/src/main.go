@@ -19,6 +19,12 @@ import (
 	"time"
 )
 
+// The E20C iStoreOS 22.03 package pins this at link time because its
+// firmware uses firewall3. An RPC request or a persisted state cannot change it.
+var buildMode = "full"
+
+const previewOnlyMessage = "此构建仅用于 iStoreOS 22.03 界面预览，流量接管已锁定"
+
 type input struct {
 	Token    string   `json:"token"`
 	Revision uint64   `json:"revision"`
@@ -28,6 +34,7 @@ type input struct {
 }
 
 type status struct {
+	CaptureAvailable bool       `json:"captureAvailable"`
 	PreferredNode    string     `json:"preferredNode"`
 	Enabled          bool       `json:"enabled"`
 	Running          bool       `json:"running"`
@@ -46,7 +53,8 @@ type status struct {
 
 func (s *service) getStatus(diagnostics bool) status {
 	view := status{
-		Enabled: s.state.Enabled, Running: s.active != nil,
+		CaptureAvailable: buildMode == "full",
+		Enabled:          buildMode == "full" && s.state.Enabled, Running: s.active != nil,
 		Revision: s.state.Revision, Settings: Settings{Default: "direct", Rules: []Rule{}},
 		Nodes: nodeNames(s.state.Subscription.Nodes), Imported: s.state.Subscription.URL != "",
 		LastError: s.lastError,
@@ -68,7 +76,7 @@ func (s *service) getStatus(diagnostics bool) status {
 		view.Version = s.active.version
 		view.Started = &s.active.started
 	}
-	if diagnostics {
+	if diagnostics && buildMode == "full" {
 		pid := -1
 		if s.active != nil {
 			pid = s.active.cmd.Process.Pid
@@ -81,7 +89,7 @@ func (s *service) getStatus(diagnostics bool) status {
 }
 
 func (s *service) changeSelection(node string) error {
-	if !s.state.Enabled {
+	if buildMode != "full" || !s.state.Enabled {
 		if !slices.Contains(nodeNames(s.state.Subscription.Nodes), node) {
 			return errors.New("请选择已导入的有效节点")
 		}
@@ -138,6 +146,12 @@ func (s *service) handle(method string, in input) (any, error) {
 	case "connections":
 		return s.connections()
 	}
+	if buildMode != "full" {
+		switch method {
+		case "apply", "rollback", "disable":
+			return nil, errors.New(previewOnlyMessage)
+		}
+	}
 	if in.Revision != s.state.Revision {
 		return nil, errors.New("配置已更新，请刷新页面后再试")
 	}
@@ -178,7 +192,15 @@ func (s *service) handle(method string, in input) (any, error) {
 	case "preview", "apply":
 		candidate := &Snapshot{Revision: next.Revision, Settings: in.Settings, Nodes: next.Subscription.Nodes}
 		if method == "preview" {
-			if _, _, err := s.preflight(candidate); err != nil {
+			var err error
+			if buildMode == "full" {
+				_, _, err = s.preflight(candidate)
+			} else if !validDevice(candidate.Settings.Device) {
+				err = errors.New("请填写一台测试设备的 IPv4 地址")
+			} else {
+				_, err = s.validate(candidate)
+			}
+			if err != nil {
 				return nil, s.record("应用前校验", err)
 			}
 			return map[string]any{"current": s.getStatus(false), "proposed": in.Settings, "revision": next.Revision}, nil
@@ -387,12 +409,14 @@ func serve() error {
 	defer stop()
 	s := &service{dir: runDir, statePath: filepath.Join(stateDir, "state.json"), coreSocket: filepath.Join(runDir, "mihomo.sock"), binary: core}
 	s.transition = s.switchRuntime
-	if err := cleanupNetwork(); err != nil {
-		s.record("启动清理", err)
+	if buildMode == "full" {
+		if err := cleanupNetwork(); err != nil {
+			s.record("启动清理", err)
+		}
 	}
 	if state, err := readState(s.statePath); err == nil {
 		s.state = state
-		if state.Enabled && state.Active != nil {
+		if buildMode == "full" && state.Enabled && state.Active != nil {
 			if err := s.transition(state.Active); err != nil {
 				cause := s.recoverRuntime(nil, err)
 				disabled := s.state
@@ -458,6 +482,9 @@ func main() {
 		return
 	}
 	if len(os.Args) == 2 && os.Args[1] == "cleanup" {
+		if buildMode != "full" {
+			return
+		}
 		if err := cleanupNetwork(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

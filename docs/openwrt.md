@@ -16,6 +16,12 @@ scripts/openwrt-build.sh ipk /tmp/sailvia-sdk-ipk /tmp/sailvia-build-ipk
 scripts/openwrt-build.sh apk /tmp/sailvia-sdk-apk /tmp/sailvia-build-apk
 ```
 
+## Radxa E20C 的 iStoreOS 22.03.7 界面预览
+
+单独的 ARM64 双包面向 `rockchip/rk35xx`、`aarch64_cortex-a53` 和 opkg。LuCI 包的架构为 `all`。使用 iStoreOS 22.03 的打包工具构建，两个可执行文件为静态 AArch64 ELF。预览包仅依赖镜像已有的 LuCI、rpcd 和 CA 证书包，无需更换防火墙或安装内核模块。
+
+启动时显示「界面预览 · 接管锁定」。可浏览五个页面和校验待应用的配置。编译时锁定接管，后台拒绝启用 RPC，启动和退出均跳过捕获网络设置。该包适用于查看页面，接管验收仍按 [OpenSpec](../openspec/changes/bootstrap-openwrt-mvp/verification.md) 执行。
+
 ## 试用范围
 
 安装后接管处于停用状态。后台进程可回答 LuCI 状态查询。应用前在「设置与诊断」填写一台 LAN 测试设备的固定 IPv4 地址，并检查预览。局域网及路由器地址保留原有访问路径，选中设备的普通 TCP/UDP 流量可进入 Mihomo，53 端口 DNS 重定向仅限该设备。IPv6、其他设备、路由器自身流量及未被观察到的连接不出现在实时连接里。

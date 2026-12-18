@@ -196,7 +196,7 @@ return view.extend({
 				if (current === 'overview') self.renderOverview();
 				else if (current === 'connections' && !self.paused) self.renderConnectionList();
 				else if (current === 'settings' && self.diagnostic) self.renderDiagnostic();
-				if (self.health) self.health.textContent = self.status.running ? '● 服务运行中' : '○ 服务已停用';
+				if (self.health) self.health.textContent = self.status.captureAvailable === false ? '界面预览 · 接管锁定' : (self.status.running ? '● 服务运行中' : '○ 服务已停用');
 			}, function(error) {
 				if (action === 'connections' && current === self.tab()) {
 					self.feedError = error.message;
@@ -220,7 +220,7 @@ return view.extend({
 			window.location.hash = ev.target.value;
 		}, 'Sailvia 页签');
 		compactNav.className = 'sv-compact-nav';
-		self.health = E('span', { class: 'sv-health' }, self.status.running ? '● 服务运行中' : '○ 服务已停用');
+		self.health = E('span', { class: 'sv-health' }, self.status.captureAvailable === false ? '界面预览 · 接管锁定' : (self.status.running ? '● 服务运行中' : '○ 服务已停用'));
 		self.content = E('div', { class: 'sv-content' });
 		self.main.replaceChildren(E('div', { class: 'sv-top' }, [
 			E('strong', { class: 'sv-brand' }, [ E('img', { src: L.resource('sailvia/logo.svg'), alt: '' }), 'Sailvia' ]),
@@ -464,13 +464,14 @@ return view.extend({
 				card('当前配置', [describe(data.current.settings)]),
 				card('待应用配置 v' + data.revision, [describe(data.proposed)])
 			]),
-			E('div', { class: 'sailvia sv-actions sv-end' }, [
-				button('取消', ui.hideModal),
-				button('确认启用', function() {
-					ui.hideModal();
-					self.perform('apply', [data.current.revision, data.proposed], '配置已应用，单设备接管已启用。');
-				}, true)
-			])
+			E('div', { class: 'sailvia sv-actions sv-end' }, data.current.captureAvailable === false ?
+				[E('span', {}, '界面预览模式下流量接管已锁定。'), button('关闭预览', ui.hideModal, true)] : [
+					button('取消', ui.hideModal),
+					button('确认启用', function() {
+						ui.hideModal();
+						self.perform('apply', [data.current.revision, data.proposed], '配置已应用，单设备接管已启用。');
+					}, true)
+				])
 		]);
 	},
 
@@ -527,7 +528,7 @@ return view.extend({
 		this.diagnostic.replaceChildren(
 			E('p', {}, '运行配置 · ' + (current.activeRevision ? 'v' + current.activeRevision : '未应用')),
 			E('p', {}, '核心版本 · ' + (current.version || '未知')),
-			E('p', {}, '接管冲突 · ' + (current.conflict || '当前未检测到已知冲突')),
+			E('p', {}, '接管冲突 · ' + (current.captureAvailable === false ? '界面预览 · 不检查接管环境' : (current.conflict || '当前未检测到已知冲突'))),
 			E('section', { class: 'sv-notice' }, [
 				E('strong', {}, current.lastError ? current.lastError.stage : '最近一次应用'),
 				E('p', {}, current.lastError ? current.lastError.message : (current.running ? '健康检查通过，配置正在生效。' : '服务当前停用。')),
