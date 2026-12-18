@@ -1,0 +1,15 @@
+.DS_Store
+Thumbs.db
+
+# 本地订阅、节点配置和调试数据
+/local/
+.env
+.env.*
+!.env.example
+*.log
+
+# 构建产物
+build/
+dist/
+*.ipk
+*.apk

@@ -16,6 +16,30 @@ Sailvia（帆路）是一个开发中的规则分流代理客户端。先做 Ope
 - **查看连接路径**：在 LuCI 里查看命中规则、策略组和实际出口，不必对着日志猜。
 - **安全更新配置**：应用前校验，失败时恢复到上一份可用配置。
 
+## 项目结构
+
+```text
+apps/
+  openwrt/
+    luci-app-sailvia/   LuCI 管理界面
+    sailvia/            路由器端服务与 Mihomo 配置管理
+  desktop/              桌面端（预留）
+    macos/              macOS
+    windows/            Windows
+  mobile/               移动端（预留）
+    ios/                iOS
+    android/            Android
+    harmonyos/          HarmonyOS（鸿蒙）
+shared/
+  schemas/              跨端数据结构定义
+  fixtures/             各端共用的测试样例
+assets/                 Logo 等品牌资源
+docs/                   设计与开发文档
+scripts/                仓库通用脚本
+```
+
+首版的软件包分工见 [OpenWrt 目录约定](./docs/openwrt.md)。
+
 ## 项目状态
 
 目前处于规划阶段，尚无可下载安装的版本。OpenWrt 优先，桌面和移动端在后续规划中。
