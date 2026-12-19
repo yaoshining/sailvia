@@ -229,6 +229,9 @@ func (s *service) preflight(snapshot *Snapshot) (map[string]any, scope, error) {
 	if err != nil {
 		return nil, scope{}, err
 	}
+	if err := checkBridgeFilters(os.DirFS("/"), lan.iface); err != nil {
+		return nil, scope{}, err
+	}
 	pid := -1
 	if s.active != nil {
 		pid = s.active.cmd.Process.Pid
@@ -253,6 +256,9 @@ func (s *service) switchRuntime(snapshot *Snapshot) error {
 	}
 	if err := nftApply(guardRules()+captureRules(lan), true); err != nil {
 		return errors.New("nftables 接管规则预检失败，请检查内核 TPROXY 支持")
+	}
+	if err := checkRouteTableFree(); err != nil {
+		return err
 	}
 	if err := nftApply(guardRules(), false); err != nil {
 		return errors.New("无法保护 Sailvia 的内部监听端口")
@@ -308,11 +314,17 @@ func (s *service) apply(next State) error {
 	if s.state.Enabled {
 		old = s.state.Active
 	}
-	var candidate *Snapshot
-	if next.Enabled {
-		candidate = next.Active
+	if !next.Enabled {
+		// Do not restart capture on an explicit stop, even if cleanup or
+		// persistence fails. Keep the failure visible for a retry.
+		stopErr := s.transition(nil)
+		if err := errors.Join(stopErr, s.save(next)); err != nil {
+			return s.record("停用清理", err)
+		}
+		s.lastError = nil
+		return nil
 	}
-	if err := s.transition(candidate); err != nil {
+	if err := s.transition(next.Active); err != nil {
 		var rejected preflightError
 		if errors.As(err, &rejected) {
 			return s.record("应用前校验", rejected.error)

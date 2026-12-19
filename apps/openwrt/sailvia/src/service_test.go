@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -201,11 +202,13 @@ func TestNftSyntax(t *testing.T) {
 	if os.Getenv("TEST_SAILVIA_NFT") != "1" {
 		t.Skip("requires an isolated network namespace with NET_ADMIN")
 	}
-	rules := guardRules() + captureRules(scope{device: "192.0.2.28", iface: "sailvia-test", subnet: "192.0.2.0/24"})
-	if _, err := command(rules, "nft", "-c", "-f", "-"); err != nil {
-		var details interface{ Error() string }
-		errors.As(err, &details)
-		t.Fatalf("nft rule validation: %v", details)
+	rules := guardRules() + captureRules(scope{device: "192.0.2.28", iface: "sailvia-test", subnets: []string{"192.0.2.0/24", "198.51.100.0/24"}})
+	if err := nftApply(rules, true); err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			t.Logf("nft: %s", exit.Stderr)
+		}
+		t.Fatalf("nft rule validation: %v", err)
 	}
 }
 

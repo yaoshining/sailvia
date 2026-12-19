@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -24,10 +25,9 @@ const (
 )
 
 type scope struct {
-	device   string
-	iface    string
-	subnet   string
-	gateways []string
+	device  string
+	iface   string
+	subnets []string
 }
 
 var interfaceName = regexp.MustCompile("^[a-zA-Z0-9_.-]{1,15}$")
@@ -41,10 +41,14 @@ func command(input string, name string, args ...string) ([]byte, error) {
 }
 
 func lanScope(device string) (scope, error) {
-	if !validDevice(device) {
-		return scope{}, errors.New("请填写一台测试设备的 IPv4 地址")
-	}
 	blob, err := command("", "ubus", "call", "network.interface.lan", "status")
+	if err != nil {
+		return scope{}, errors.New("无法读取 LAN 接口")
+	}
+	return parseLAN(device, blob)
+}
+
+func parseLAN(device string, blob []byte) (scope, error) {
 	var lan struct {
 		Up        bool
 		Interface string `json:"l3_device"`
@@ -53,18 +57,22 @@ func lanScope(device string) (scope, error) {
 			Mask    int
 		} `json:"ipv4-address"`
 	}
-	if err != nil || json.Unmarshal(blob, &lan) != nil || !lan.Up || !interfaceName.MatchString(lan.Interface) {
+	if json.Unmarshal(blob, &lan) != nil || !lan.Up || !interfaceName.MatchString(lan.Interface) {
 		return scope{}, errors.New("无法确认已启用的 LAN 接口")
 	}
+	if !validDevice(device) {
+		return scope{}, errors.New("请填写一台测试设备的 IPv4 地址")
+	}
 	ip := netip.MustParseAddr(device)
+	inLAN := false
 	selected := scope{device: device, iface: lan.Interface}
 	for _, addr := range lan.IPv4 {
 		router, err := netip.ParseAddr(addr.Address)
-		if err != nil || !router.Is4() || addr.Mask < 1 || addr.Mask > 30 {
-			continue
+		if err != nil || !router.Is4() || addr.Mask < 1 || addr.Mask > 32 {
+			return scope{}, errors.New("无法确认 LAN 直连网段")
 		}
-		selected.gateways = append(selected.gateways, router.String())
 		subnet := netip.PrefixFrom(router, addr.Mask).Masked()
+		selected.subnets = append(selected.subnets, subnet.String())
 		last := subnet.Addr().As4()
 		for bit := addr.Mask; bit < 32; bit++ {
 			last[bit/8] |= 1 << (7 - bit%8)
@@ -73,13 +81,38 @@ func lanScope(device string) (scope, error) {
 			return scope{}, errors.New("测试设备地址不能是路由器、网络或广播地址")
 		}
 		if subnet.Contains(ip) {
-			selected.subnet = subnet.String()
+			inLAN = true
 		}
 	}
-	if selected.subnet == "" {
+	if !inLAN {
 		return scope{}, errors.New("测试设备须位于当前 LAN 的直连网段")
 	}
 	return selected, nil
+}
+
+// With br_netfilter, bridged packets can hit prerouting before the IP
+// stack, breaking TPROXY socket delivery or capturing LAN-to-LAN traffic.
+// Both switches are effective independently. Never change either on a router.
+func checkBridgeFilters(root fs.FS, iface string) error {
+	bridge := "sys/class/net/" + iface + "/bridge"
+	if _, err := fs.Stat(root, bridge); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return errors.New("无法确认 LAN 网桥状态")
+	}
+	for _, path := range []string{"proc/sys/net/bridge/bridge-nf-call-iptables", bridge + "/nf_call_iptables"} {
+		value, err := fs.ReadFile(root, path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // br_netfilter is optional.
+		}
+		if err != nil {
+			return errors.New("无法检查 LAN 网桥 IPv4 过滤状态")
+		}
+		if strings.TrimSpace(string(value)) != "0" {
+			return errors.New("LAN 网桥启用了 IPv4 网桥过滤（br_netfilter），无法安全接管")
+		}
+	}
+	return nil
 }
 
 type nftRow map[string]json.RawMessage
@@ -177,11 +210,14 @@ func checkConflicts(ownCorePID int) error {
 			return errors.New("检测到其他 IPv4 策略路由，请先检查路由冲突")
 		}
 	}
+	if !owned {
+		return checkRouteTableFree()
+	}
 	return nil
 }
 
 func guardRules() string {
-	return fmt.Sprintf("add table inet %s { comment \"%s\"; }\n"+
+	return fmt.Sprintf("create table inet %s { comment \"%s\"; }\n"+
 		"add chain inet %s ports { type filter hook input priority -10; policy accept; }\n"+
 		"add rule inet %s ports ct status dnat ct mark & %s == %s meta l4proto { tcp, udp } th dport 17892 return\n"+
 		"add rule inet %s ports meta l4proto { tcp, udp } th dport { 17891, 17892 } drop\n",
@@ -199,9 +235,9 @@ add rule inet %[1]s divert th dport 53 return
 add rule inet %[1]s divert fib daddr type { local, broadcast, multicast } return
 add rule inet %[1]s divert ip daddr { %[5]s, 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } return
 add rule inet %[1]s divert th dport { 17891, 17892 } return
-add rule inet %[1]s divert tproxy ip to :17891 meta mark set meta mark | %[4]s accept
+add rule inet %[1]s divert meta l4proto { tcp, udp } tproxy ip to :17891 meta mark set meta mark | %[4]s accept
 add rule inet %[1]s dns iifname "%[2]s" ip saddr %[3]s meta l4proto { tcp, udp } th dport 53 ct mark set ct mark | %[4]s redirect to :17892
-`, ownTable, s.iface, s.device, mark, s.subnet)
+`, ownTable, s.iface, s.device, mark, strings.Join(s.subnets, ", "))
 }
 
 func nftApply(rules string, check bool) error {
@@ -213,24 +249,57 @@ func nftApply(rules string, check bool) error {
 	return err
 }
 
-func setupRoutes() error {
-	// Refuse any pre-existing route in our allocated table. iproute2 uses
-	// "FIB table does not exist" (exit 2) for tables without any routes.
+// Check the table before acquiring the nft ownership marker. Otherwise
+// cleanup after a collision could delete a pre-existing local route.
+func checkRouteTableFree() error {
 	output, err := command("", "ip", "-4", "route", "show", "table", routeTable)
 	if err != nil {
 		var exit *exec.ExitError
-		if !errors.As(err, &exit) || !bytes.Contains(exit.Stderr, []byte("FIB table does not exist")) {
-			return errors.New("无法检查接管路由表")
+		if errors.As(err, &exit) && bytes.Contains(exit.Stderr, []byte("FIB table does not exist")) {
+			return nil
 		}
+		return errors.New("无法检查接管路由表")
 	}
 	if len(bytes.TrimSpace(output)) != 0 {
 		return errors.New("接管路由表已被其他服务使用")
 	}
-	if _, err = command("", "ip", "-4", "route", "add", "local", "0.0.0.0/0", "dev", "lo", "proto", "186", "table", routeTable); err != nil {
+	return nil
+}
+
+func setupRoutes() error {
+	if _, err := command("", "ip", "-4", "route", "add", "local", "0.0.0.0/0", "dev", "lo", "proto", "186", "table", routeTable); err != nil {
 		return errors.New("无法添加 Sailvia 本地路由")
 	}
-	if _, err = command("", "ip", "-4", "rule", "add", "pref", routeTable, "fwmark", mark+"/"+mark, "lookup", routeTable); err != nil {
+	if _, err := command("", "ip", "-4", "rule", "add", "pref", routeTable, "fwmark", mark+"/"+mark, "lookup", routeTable); err != nil {
 		return errors.New("无法添加 Sailvia 策略路由")
+	}
+	return nil
+}
+
+// conntrack -D exits nonzero even for zero matches. Confirm absence on
+// failure, including when retrying a partially completed cleanup.
+func cleanupDNS(proto string) error {
+	filter := []string{"-f", "ipv4", "--mark", mark + "/" + mark, "-p", proto, "--dport", "53", "--reply-port-src", "17892"}
+	if _, err := command("", "conntrack", append([]string{"-D"}, filter...)...); err != nil {
+		left, err := command("", "conntrack", append([]string{"-L"}, filter...)...)
+		if err != nil || len(bytes.TrimSpace(left)) != 0 {
+			return errors.New("无法清理 Sailvia 的 DNS 连接跟踪")
+		}
+	}
+	return nil
+}
+
+func cleanupRoutes() error {
+	if _, err := command("", "ip", "-4", "rule", "del", "pref", routeTable, "fwmark", mark+"/"+mark, "lookup", routeTable); err != nil {
+		left, err := command("", "ip", "-4", "rule", "show", "pref", routeTable, "fwmark", mark+"/"+mark, "lookup", routeTable)
+		if err != nil || len(bytes.TrimSpace(left)) != 0 {
+			return errors.New("无法移除 Sailvia 策略路由")
+		}
+	}
+	if _, err := command("", "ip", "-4", "route", "del", "local", "0.0.0.0/0", "dev", "lo", "proto", "186", "table", routeTable); err != nil {
+		if checkRouteTableFree() != nil {
+			return errors.New("无法移除 Sailvia 本地路由")
+		}
 	}
 	return nil
 }
@@ -244,14 +313,16 @@ func cleanupNetwork() error {
 	if !found || !owned {
 		return nil
 	}
-	// Removing capture also removes the private-port guard. Call only after
-	// Mihomo has stopped, or when there is no managed core.
+	// Only called after the core stops. Stop new captures first but keep
+	// the ownership marker so partial failures can be retried.
+	if err := nftApply("flush table inet "+ownTable+"\n", false); err != nil {
+		return errors.New("无法撤销 Sailvia 接管规则")
+	}
+	if err := errors.Join(cleanupRoutes(), cleanupDNS("tcp"), cleanupDNS("udp")); err != nil {
+		return err
+	}
 	if err := nftApply("delete table inet "+ownTable+"\n", false); err != nil {
 		return errors.New("无法删除 Sailvia 防火墙表")
 	}
-	_, _ = command("", "conntrack", "-D", "-f", "ipv4", "--mark", mark+"/"+mark)
-	// The exact protocol and match tuple avoid deleting unrelated routes.
-	_, _ = command("", "ip", "-4", "rule", "del", "pref", routeTable, "fwmark", mark+"/"+mark, "lookup", routeTable)
-	_, _ = command("", "ip", "-4", "route", "del", "local", "0.0.0.0/0", "dev", "lo", "proto", "186", "table", routeTable)
 	return nil
 }
