@@ -46,4 +46,4 @@ Use [OpenSpec](./openspec/config.yaml) for product changes, design, tasks, and a
 
 ## Project status
 
-Sailvia is in the planning stage. No installable builds are available yet.
+The first OpenWrt release is in development preview. See the [OpenWrt build instructions](./docs/openwrt.md) for package formats and testing scope. Official iStoreOS support is pending hardware verification.

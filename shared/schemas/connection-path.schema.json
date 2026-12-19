@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Sailvia live connection",
+  "type": "object",
+  "required": ["id", "sourceIp", "sourcePort", "targetHost", "targetIp", "targetPort", "protocol",
+    "ruleType", "ruleValue", "policyGroup", "exit", "exitKind", "start", "upload", "download"],
+  "properties": {
+    "id": {"type": "string"},
+    "sourceIp": {"type": "string"},
+    "sourcePort": {"type": "string"},
+    "applicationProtocol": {"enum": ["HTTP", "TLS", "QUIC"]},
+    "routerLocal": {"type": "boolean"},
+    "targetHost": {"type": "string"},
+    "targetIp": {"type": "string"},
+    "targetPort": {"type": "string"},
+    "protocol": {"type": "string"},
+    "ruleType": {"type": "string"},
+    "ruleValue": {"type": "string"},
+    "policyGroup": {"type": "string"},
+    "fixedExit": {"type": "boolean"},
+    "exit": {"type": "string"},
+    "exitKind": {"enum": ["direct", "proxy", "unknown"]},
+    "start": {"type": ["string", "null"], "format": "date-time"},
+    "upload": {"type": ["integer", "null"], "minimum": 0},
+    "download": {"type": ["integer", "null"], "minimum": 0}
+  },
+  "additionalProperties": false
+}

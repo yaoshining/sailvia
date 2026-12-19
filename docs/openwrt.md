@@ -1,16 +1,64 @@
-# OpenWrt 目录约定
+# Sailvia OpenWrt 首版开发预览
 
-首版计划拆成两个 OpenWrt 软件包。现在只建立目录，尚未提供软件包 Makefile 或安装脚本。
-
-| 目录 | 职责 |
+| 软件包 | 职责 |
 | --- | --- |
-| [`luci-app-sailvia/htdocs/`](../apps/openwrt/luci-app-sailvia/htdocs/) | LuCI 页面和静态资源，用于编辑规则、查看连接路径。 |
-| [`luci-app-sailvia/root/`](../apps/openwrt/luci-app-sailvia/root/) | LuCI 菜单、访问权限等需要安装到路由器文件系统的文件。 |
-| [`sailvia/files/`](../apps/openwrt/sailvia/files/) | 路由器端服务的默认配置、启动脚本和运行时文件。 |
+| [`luci-app-sailvia`](../apps/openwrt/luci-app-sailvia/) | LuCI 的服务菜单、五个页签、访问权限及页面资源 |
+| [`sailvia`](../apps/openwrt/sailvia/) | 路由器后台、Mihomo、订阅和规则校验、单设备接管与回滚 |
 
-LuCI 负责展示和提交配置，路由器端服务负责校验、应用和回滚 Mihomo 配置。查看连接时，页面展示服务返回的命中规则、策略组和实际出口，不在前端重新推算分流结果。
+## 获取与验证
 
-## 跨端复用
+两种格式均为开发预览，按固件包管理器选一套。每套都含后台与 LuCI 包。构建矩阵、隔离检查和真机验收项记录在 [OpenSpec 验收](../openspec/changes/bootstrap-openwrt-mvp/verification.md)。
 
-- 各端需要共同理解的数据结构放在 [`shared/schemas/`](../shared/schemas/)，例如连接路径。OpenWrt 专有的配置和服务管理细节留在 `apps/openwrt/`。
-- [`shared/fixtures/`](../shared/fixtures/) 只放虚构或脱敏的测试数据。真实订阅和本地调试配置放在仓库根目录的 `local/`，该目录已被 Git 忽略。
+在 x86_64 Linux 上，使用 Go 1.26、OpenWrt SDK 主机依赖和以下命令构建。脚本下载并验证对应 SDK 和固定版本 Mihomo。
+
+```sh
+scripts/openwrt-build.sh ipk /tmp/sailvia-sdk-ipk /tmp/sailvia-build-ipk
+scripts/openwrt-build.sh apk /tmp/sailvia-sdk-apk /tmp/sailvia-build-apk
+```
+
+## Radxa E20C · iStoreOS 22.03.7
+
+单独的 ARM64 双包面向 `rockchip/rk35xx`、`aarch64_cortex-a53` 和 opkg。LuCI 包的架构为 `all`。使用 iStoreOS 22.03 的打包工具构建，两个可执行文件为静态 AArch64 ELF。预览包仅依赖镜像已有的 LuCI、rpcd 和 CA 证书包，无需更换防火墙或安装内核模块。
+
+启动时显示「界面预览 · 接管锁定」。可浏览五个页面和校验待应用的配置。编译时锁定接管，后台拒绝启用 RPC，启动和退出均跳过捕获网络设置。该包适用于查看页面，接管验收仍按 [OpenSpec](../openspec/changes/bootstrap-openwrt-mvp/verification.md) 执行。
+
+E20C 实机已验收的锁定版为 `0.1.0~preview1-5`；新增路由能力对应锁定构建 `0.1.0~preview1-6` 或 fw3 试用包。E20C 试用后台为 `0.1.0~trial1-6`、LuCI 为 `0.1.0~trial1-6.1`；已由用户手动启用并报告正常上网和分流，尚未完成全部等价与回退验收。保留原版本的安装包和与其匹配的私有状态备份，用「系统 → 软件包 → 上传软件包」核对 SHA-256 后先装后台、再装匹配的界面。必要时强制重新加载当前 LuCI 页面。旧单订阅状态在读取时被识别为独立来源。早期实验版的静态草稿与原生目录格式不同，新后台不能安全识别的状态只读、禁止覆盖。不要仅降级二进制后使用旧版写入新状态。
+
+```sh
+# Linux 主机。每种构建使用独立的空输出目录。
+scripts/openwrt-build-e20c-preview.sh /tmp/e20c-cache /tmp/e20c-locked
+# 仅供隔离测试：此包具有真实接管能力，不能当成预览包安装。
+scripts/openwrt-build-e20c-preview.sh /tmp/e20c-cache /tmp/e20c-trial --fw3-trial
+```
+
+`~trial1-6` 使用编译时选择的 firewall3 后端，要求运行中的 fw3、IPv4/IPv6 iptables-legacy 及 save/restore、addrtype、multiport、CONNMARK、TPROXY、ip-full 和 **conntrack 用户态工具**。内核连接跟踪模块或动态库不能替代该工具。预检沿 firewall3 实际挂接的 IPv4 链检查重叠范围内的透明代理、DNS 重定向和流量卸载，不因独立代理进程或孤立链拒绝。会继续检查同名链、nft 规则、保留标记、策略路由优先级及路由表等资源冲突，不修改其他插件规则。fw3 分表提交，先保护内部监听端口，再建立代理和 DNS；监控发现自有规则丢失或改变时退出接管。不会修改 UCI 防火墙配置或重启 fw3。不要混装两种构建或强制忽略包依赖。
+
+### 订阅与分流
+
+- **订阅与节点**：每条订阅独立显示备注、节点数、更新计划和可用的流量／到期信息。点击来源筛选节点；「手动节点」不随订阅刷新。新增或替换链接需先校验，再确认导入。编辑时将地址留空可保留原链接。地址、认证参数、节点服务器和插件选项不返回给页面。
+- 使用公开 HTTPS 地址，支持内联 Clash YAML、明文或 Base64 的 SS、VLESS 和 AnyTLS 分享链接。每次下载最多 4 MiB，最多 32 条订阅，合计 1024 个节点。不执行订阅中的规则、DNS、控制端或外部 provider。仅替换指定来源；若刷新失败、版本过期或会移除默认节点、固定出口或测速组成员，保留原配置。
+- 自动更新以路由器本地时间为准，仅在完整构建且已启用接管并运行时调度。锁定版保存计划但不自动下载；「手动刷新」会实际请求该来源。更新只改节点目录，不替换正在运行的配置，需另行确认应用。可将已有的非空测速组选为规则出口或默认策略。只有完整构建应用引用它的配置时，Mihomo 才会开始测速并按实际延迟选路。保留原组成员、探测地址、间隔和容差；空组不能作为出口。Mihomo 的懒测速不等同于原插件的空闲计时。
+- **分流规则**：按顺序选择分流组，可编辑组名、匹配项、优先级和指定出口。固定节点不跟随默认代理切换。没有指定出口的组保留原始匹配但不参与执行。可附加「仅 TCP」「仅 UDP」和「仅 TPROXY 入站」，与原匹配项同时成立才执行。仍不支持 IPv6 接管。E20C 的 `~trial1-7` 构建增加 HTTP/TLS/QUIC 条件：应用协议由 Mihomo 从实际流量识别，与域名或 GeoSite、TPROXY 等原条件同时成立才命中；未识别时继续匹配后续规则。升级不会自动启用原来停用的规则。检测范围仍限于已接管的常用 Web 端口；原先绕过的 UDP 443 不会因新增 QUIC 检测而被接管。未含该能力的旧版和锁定版仍只保留条件，不扩大匹配范围。最多 512 条匹配，草稿上限 110 KiB。
+- 「保存规则」会用 Mihomo 校验并保存草稿，不启用服务。只有确认应用后，流量才有可能进入接管范围。真实出口请在「实时连接」核实。应用前还需单独核对 DNS、路由器自身代理和其他策略差异，**不能据已保存的规则停用原服务**。[验收记录](../openspec/changes/support-fw3-passwall2-migration/verification.md)
+- `/etc/sailvia/state.json` 包含私有数据，权限须为 `0600`。备份与原文件同样敏感，不要上传、分享或提交。
+
+### DNS 与路由器本机
+
+- 在「设置与诊断 → DNS 分流」填写直连 DNS、可选远端 HTTPS DoH 和直连域名列表。每行一个完整域名、`+.域名`（本域及子域）或 `geosite:集合`。命中的查询使用直连 DNS，其余使用远端 DoH，可经默认代理发送；远端失败不自动回退到明文直连。代理节点地址的解析独立使用直连 DNS，避免循环依赖。`~trial1-8` 支持「固定出口 DoH」：每个出口组可逐行填写多个匹配，并从可搜索的节点列表中选择一次出口。按组及组内顺序优先匹配，再检查直连列表；匹配的查询使用同一远端 DoH 地址但从指定节点发出，不改变默认代理或流量规则。固定出口必须存在，不可在被引用时随订阅刷新移除。静态解析每行 `域名=IPv4`。不复用流量规则里的 GeoIP、传输或入站条件来判断 DNS。DNS 字段不能填写凭据。
+- 「节点服务器 DNS」是独立策略，使用完整域名或 `+.后缀` 匹配代理服务器的域名，格式为 `匹配=IPv4[:端口]`。例如已有独立解析服务时，可以写 `+.servers.example.test=127.0.0.1:15380`。配置仅生成 Mihomo 的 `proxy-server-nameserver-policy`，精确匹配优先；未命中的节点仍沿用原直连解析器。只接受直连 IPv4 UDP 端点，不允许代理出站引用或 Sailvia 自身监听端口。它不接管系统 DNS、不编辑 hosts；静态 hosts 命中仍可能使 Mihomo 无需向解析器查询。IPv4-only 时，Sailvia 的客户端 DNS 对 AAAA 返回 `NOERROR` 空答案；独立解析服务也需维持相容行为。DNS 正常不代表节点的 TCP、TLS 或代理协议可用。
+- 「同时接管路由器本机 IPv4」默认关闭。仍须选择一台 LAN 测试设备并单独确认。开启后按相同端口范围分流本机发起的适用 TCP/UDP；路由器本机的 53 端口 DNS、局域网／管理地址和入站服务的回包保持原路径。Mihomo 的出站有独立旁路标记，避免递归接管。启停仍可能打断已在使用的连接，应在维护窗口验证。
+- 「保存草稿」不会运行测速、启动核心或改变网络。已有设备的 DoH 与本机代理开关不会因装新版自动转换或启用。
+
+## 试用范围
+
+安装后接管处于停用状态。后台进程可回答 LuCI 状态查询。在支持接管的版本上，应用前在「设置与诊断」选择一台 LAN 测试设备或填写固定 IPv4 地址，并核对预览。设备名称来自 LuCI 主机提示，接管范围以源 IPv4 为准。局域网及路由器地址保留原有访问路径，选中设备的普通 TCP/UDP 流量可进入 Mihomo，53 端口 DNS 重定向仅限该设备。IPv6、未选设备和未被 Mihomo 观察到的连接不出现在实时连接里。仅在明确选择本机接管时，才报告来源地址属于路由器的 TPROXY 连接。
+
+通用 x86_64 包需要 firewall4、nftables TPROXY；两种接管后端都需要正常的系统 DNS。其他透明代理、DNS 重定向、流量卸载或自定义策略路由可能拦截启用。如果 LAN 网桥开启了 IPv4 网桥过滤（`br_netfilter`），预览和应用会拒绝接管，以免出现服务运行但连接超时。Sailvia 不会修改网桥开关；不要为了试用而关闭现有网络依赖的过滤功能。
+
+停用只移除 Sailvia 的接管。若提示清理失败，请先检查诊断，不能把核心停止当作网络已恢复。后台会保留可重试的所有权标记（fw4 表注释或 fw3 运行目录标记），在再次清理时核实策略路由和 DNS 连接跟踪。卸载保留 `/etc/sailvia/` 内的私有配置与手动放置的 Geo 数据，供重装或人工清理。
+
+Clash YAML 支持 SS、VMess、VLESS、Trojan、SOCKS5、HTTP、AnyTLS 和 Hysteria2 基础节点。节点格式能通过校验不代表上游实际可达。运行中已存在的节点可切换，切换只作用于新连接。
+
+GeoSite / GeoIP 默认使用 `/etc/sailvia/` 下的 `geosite.dat` / `geoip.dat`。使用系统数据的配置按需将 `/usr/share/v2ray/` 中的文件复制到专用临时目录，不改动原文件。启用的集合缺失或名称无效时，保存和应用会报错。关闭的集合在启用前需重新校验。连接路径来自 Mihomo 运行时，无法确认的出口或策略组显示未知；实时记录没有持久化。
+
+随后台包提供的 Mihomo 对应 [v1.19.29 源码、许可证和发行说明](https://github.com/MetaCubeX/mihomo/tree/v1.19.29)。

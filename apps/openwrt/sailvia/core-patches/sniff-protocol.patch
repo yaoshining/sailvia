@@ -1,0 +1,187 @@
+diff --git a/component/sniffer/dispatcher.go b/component/sniffer/dispatcher.go
+index 1dafcf1..591816d 100644
+--- a/component/sniffer/dispatcher.go
++++ b/component/sniffer/dispatcher.go
+@@ -78,0 +79 @@ func (sd *Dispatcher) UDPSniff(packet C.PacketAdapter, packetSender C.PacketSend
++							metadata.SniffProtocol = current.Protocol()
+@@ -132 +133 @@ func (sd *Dispatcher) TCPSniff(conn *N.BufferedConn, metadata *C.Metadata) bool
+-		host, err := sd.sniffDomain(conn, metadata)
++		host, protocol, err := sd.sniffDomain(conn, metadata)
+@@ -147,0 +149 @@ func (sd *Dispatcher) TCPSniff(conn *N.BufferedConn, metadata *C.Metadata) bool
++		metadata.SniffProtocol = protocol
+@@ -184 +186 @@ func (sd *Dispatcher) Enable() bool {
+-func (sd *Dispatcher) sniffDomain(conn *N.BufferedConn, metadata *C.Metadata) (string, error) {
++func (sd *Dispatcher) sniffDomain(conn *N.BufferedConn, metadata *C.Metadata) (string, string, error) {
+@@ -202 +204 @@ func (sd *Dispatcher) sniffDomain(conn *N.BufferedConn, metadata *C.Metadata) (s
+-				return "", err
++				return "", "", err
+@@ -238 +240,7 @@ func (sd *Dispatcher) sniffDomain(conn *N.BufferedConn, metadata *C.Metadata) (s
+-			return host, nil
++			protocol := s.Protocol()
++			if protocol == "http1" && !validHTTP1Request(bytes) {
++				// Preserve upstream domain sniffing, but do not unlock an
++				// application rule on a method prefix and a Host-like header.
++				protocol = ""
++			}
++			return host, protocol, nil
+@@ -242 +250 @@ func (sd *Dispatcher) sniffDomain(conn *N.BufferedConn, metadata *C.Metadata) (s
+-	return "", ErrorSniffFailed
++	return "", "", ErrorSniffFailed
+diff --git a/component/sniffer/http_request.go b/component/sniffer/http_request.go
+new file mode 100644
+index 0000000..a475312
+--- /dev/null
++++ b/component/sniffer/http_request.go
+@@ -0,0 +1,12 @@
++package sniffer
++
++import (
++	"bufio"
++	"bytes"
++	"net/http"
++)
++
++func validHTTP1Request(data []byte) bool {
++	req, err := http.ReadRequest(bufio.NewReader(bytes.NewReader(data)))
++	return err == nil && req.ProtoMajor == 1 && req.Host != ""
++}
+diff --git a/component/sniffer/sniff_test.go b/component/sniffer/sniff_test.go
+index f911b20..b4ce0d3 100644
+--- a/component/sniffer/sniff_test.go
++++ b/component/sniffer/sniff_test.go
+@@ -4,0 +5 @@ import (
++	"crypto/tls"
+@@ -9,0 +11,2 @@ import (
++	N "github.com/metacubex/mihomo/common/net"
++	U "github.com/metacubex/mihomo/common/utils"
+@@ -10,0 +14,2 @@ import (
++	protocols "github.com/metacubex/mihomo/constant/sniffer"
++	RC "github.com/metacubex/mihomo/rules/common"
+@@ -73 +78,2 @@ func testQuicSniffer(data []string, async bool) (string, string, error) {
+-	q, err := NewQuicSniffer(SnifferConfig{})
++	dispatch, err := NewDispatcher(&Config{Enable: true, ParsePureIp: true,
++		Sniffers: map[protocols.Type]SnifferConfig{protocols.QUIC: {OverrideDest: true}}})
+@@ -79,5 +85,3 @@ func testQuicSniffer(data []string, async bool) (string, string, error) {
+-	emptySender := &fakeSender{}
+-
+-	sender := q.WrapperSender(emptySender, func(metadata *constant.Metadata, host string) {
+-		replaceDomain(metadata, host, true)
+-	})
++	packet := asPacket("")
++	packet.Metadata().DstPort = 443
++	sender := dispatch.UDPSniff(packet, &fakeSender{})
+@@ -102,0 +107,3 @@ func testQuicSniffer(data []string, async bool) (string, string, error) {
++	if (meta.SniffHost != "") != (meta.SniffProtocol == "quic") {
++		panic("QUIC protocol must be recorded only after a successful sniff")
++	}
+@@ -105,0 +113,42 @@ func testQuicSniffer(data []string, async bool) (string, string, error) {
++func TestSailviaSniffProtocol(t *testing.T) {
++	rule, err := RC.NewSniffProtocol("http/tls/quic", "pinned")
++	if err != nil {
++		t.Fatal(err)
++	}
++	if _, err := RC.NewSniffProtocol("tcp", "pinned"); err == nil {
++		t.Fatal("transport incorrectly accepted as an application protocol")
++	}
++	for _, tc := range []struct {
++		name, want string
++		write      func(net.Conn)
++	}{
++		{"HTTP", "http1", func(c net.Conn) { _, _ = c.Write([]byte("GET / HTTP/1.1\r\nHost: api.example.test\r\n\r\n")) }},
++		{"TLS", "tls", func(c net.Conn) { _ = tls.Client(c, &tls.Config{ServerName: "api.example.test"}).Handshake() }},
++		{"Unrecognised payload on the same port", "", func(c net.Conn) {
++			_, _ = c.Write([]byte("unclassified frame with no HTTP headers or TLS handshake\r\n"))
++		}},
++		{"Malformed method prefix and Host header", "", func(c net.Conn) {
++			_, _ = c.Write([]byte("GET-garbage\r\nHost: api.example.test\r\n\r\n"))
++		}},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			port := SnifferConfig{Ports: U.IntRanges[uint16]{U.NewRange[uint16](443, 443)}}
++			dispatch, err := NewDispatcher(&Config{Enable: true, ParsePureIp: true, ForceDnsMapping: true,
++				Sniffers: map[protocols.Type]SnifferConfig{protocols.HTTP: port, protocols.TLS: port}})
++			if err != nil {
++				t.Fatal(err)
++			}
++			client, server := net.Pipe()
++			defer server.Close()
++			go func() { defer client.Close(); tc.write(client) }()
++			meta := constant.Metadata{Host: "api.example.test", DNSMode: constant.DNSMapping,
++				DstIP: netip.MustParseAddr("192.0.2.9"), DstPort: 443}
++			dispatch.TCPSniff(N.NewBufferedConn(server), &meta)
++			match, exit := rule.Match(&meta, constant.RuleMatchHelper{})
++			if meta.SniffProtocol != tc.want || match != (tc.want != "") || exit != "pinned" {
++				t.Fatalf("observed %q, match=%v, exit=%q", meta.SniffProtocol, match, exit)
++			}
++		})
++	}
++}
++
+diff --git a/constant/metadata.go b/constant/metadata.go
+index 76d1e0e..0d02bcb 100644
+--- a/constant/metadata.go
++++ b/constant/metadata.go
+@@ -219 +219,2 @@ type Metadata struct {
+-	SniffHost string `json:"sniffHost"`
++	SniffHost     string `json:"sniffHost"`
++	SniffProtocol string `json:"sniffProtocol,omitempty"`
+diff --git a/constant/rule.go b/constant/rule.go
+index 05ea8eb..b018c2e 100644
+--- a/constant/rule.go
++++ b/constant/rule.go
+@@ -42,0 +43 @@ const (
++	SniffProtocol
+@@ -120,0 +122,2 @@ func (rt RuleType) String() string {
++	case SniffProtocol:
++		return "SniffProtocol"
+diff --git a/rules/common/sniff_protocol.go b/rules/common/sniff_protocol.go
+new file mode 100644
+index 0000000..0800169
+--- /dev/null
++++ b/rules/common/sniff_protocol.go
+@@ -0,0 +1,38 @@
++package common
++
++import (
++	"fmt"
++	"strings"
++
++	C "github.com/metacubex/mihomo/constant"
++)
++
++// SniffProtocol matches only a successful application detector.
++type SniffProtocol struct {
++	Base
++	allowed map[string]bool
++	payload string
++	adapter string
++}
++
++func NewSniffProtocol(payload, adapter string) (*SniffProtocol, error) {
++	allowed := map[string]bool{}
++	for _, name := range strings.Split(payload, "/") {
++		switch name {
++		case "http":
++			allowed["http1"], allowed["http2"] = true, true
++		case "tls", "quic":
++			allowed[name] = true
++		default:
++			return nil, fmt.Errorf("unsupported sniff protocol: %q", name)
++		}
++	}
++	return &SniffProtocol{allowed: allowed, payload: payload, adapter: adapter}, nil
++}
++
++func (r *SniffProtocol) RuleType() C.RuleType { return C.SniffProtocol }
++func (r *SniffProtocol) Payload() string      { return r.payload }
++func (r *SniffProtocol) Adapter() string      { return r.adapter }
++func (r *SniffProtocol) Match(m *C.Metadata, _ C.RuleMatchHelper) (bool, string) {
++	return r.allowed[m.SniffProtocol], r.adapter
++}
+diff --git a/rules/parser.go b/rules/parser.go
+index 474d01e..f5b867f 100644
+--- a/rules/parser.go
++++ b/rules/parser.go
+@@ -71,0 +72,2 @@ func ParseRule(tp, payload, target string, params []string, subRules map[string]
++	case "SNIFF-PROTOCOL":
++		parsed, parseErr = RC.NewSniffProtocol(payload, target)
