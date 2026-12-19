@@ -78,9 +78,11 @@ jobs:
           platforms: arm64
       - name: Build both E20C preview IPKs
         run: scripts/openwrt-build-e20c-preview.sh "$RUNNER_TEMP/e20c-cache" "$RUNNER_TEMP/e20c-packages"
+      - name: Compile the separate fw3 trial (not installed or published)
+        run: scripts/openwrt-build-e20c-preview.sh "$RUNNER_TEMP/e20c-cache" "$RUNNER_TEMP/e20c-trial" --fw3-trial
       - name: Test the preview capture lock and the rpcd envelope
         working-directory: apps/openwrt/sailvia/src
-        run: go test -race -v -run '^Test(VisualPreviewRejectsCaptureEvenWithSavedState|RPCRequestEnvelope)$' ./...
+        run: go test -race -v -run '^Test(VisualPreviewRejectsCaptureEvenWithSavedState|RPCRequestEnvelope|Feed.*|Native.*|Legacy.*|AdvancedRouting|RouterScopeRuleIsolation|DNSOptionSafety|FW3PolicyCoexistence|CaptureRouteDump)$' ./...
       - name: Verify native opkg and rpcd in the official E20C image
         run: |
           root="$RUNNER_TEMP/e20c-root"

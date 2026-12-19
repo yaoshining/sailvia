@@ -115,7 +115,7 @@ function exitName(row) {
 
 function groupName(row) {
 	if (row.policyGroup === 'Sailvia Proxy') return '默认代理';
-	return row.policyGroup || (row.exitKind === 'direct' ? '不适用' : '未知');
+	return row.policyGroup || (row.exitKind === 'direct' || row.fixedExit ? '不适用' : '未知');
 }
 
 function ruleName(row) {
@@ -129,7 +129,7 @@ function path(row, hosts) {
 	const ip = row.sourceIp || '未知';
 	const endpoint = ip + (row.sourceIp && row.sourcePort && row.sourcePort !== '0' ? ':' + row.sourcePort : '');
 	const hops = [
-		['laptop', '来源设备', hosts[ip] || endpoint, hosts[ip] && endpoint],
+		['laptop', '来源设备', row.routerLocal ? '路由器本机' : hosts[ip] || endpoint, (row.routerLocal || hosts[ip]) && endpoint],
 		['split', '命中规则', ruleName(row)],
 		['layers', '策略组', groupName(row)],
 		['navigation', '实际出口', exitName(row)]
@@ -157,7 +157,7 @@ function target(row, compact = false) {
 	const host = row.targetHost || row.targetIp;
 	const port = host && row.targetPort && row.targetPort !== '0' ? row.targetPort : '';
 	const name = host && host.includes(':') && port ? '[' + host + ']' : host || '未知';
-	const kind = row.protocol || '未知';
+	const kind = (row.protocol || '未知') + (row.applicationProtocol ? ' · ' + row.applicationProtocol : '');
 	return box('sv-dest', siteIcon(row.targetHost, compact ? 21 : 26),
 		box('sv-grow', el('strong', {}, name, port && el('span', { class: compact ? 'sv-mobile' : '' }, ':' + port)),
 			compact && el('small', { class: 'sv-desktop' }, kind, port && ' · ' + port)),

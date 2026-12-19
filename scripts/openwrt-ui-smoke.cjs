@@ -22,6 +22,30 @@ const media = '/luci-static/argon';
 const timestamp = '2026-06-10T08:09:00Z';
 const nodeName = 'Test egress';
 
+const schedule = { auto: true, boot: false, week: 7, hour: 8, interval: 1 };
+
+function nativeCatalog() {
+	const counts = [2, 29, 39, 5, 4, 331];
+	const feeds = counts.map((count, i) => ({ name: 'Source ' + i, id: 'src' + i, count, schedule }));
+	const nodeFeeds = ['', ...feeds.flatMap(f => Array(f.count).fill(f.id))];
+	const nodes = [nodeName, ...Array.from({ length: 410 }, (_, i) => 'Node ' + i)];
+	const tests = [8, 0, 12].map((count, i) => ({ id: 'test' + i, name: 'Test ' + i, feedId: feeds[i].id, count }));
+	const rules = [3, 187, 3, 2, 1, 1, 2, 3, 2, 4, 2, 2, 2, 1, 1].flatMap((n, i) =>
+		Array.from({ length: n }, (_, j) => {
+			const disabled = i >= 11 && i <= 13;
+			const ipv6 = i === 1 && j >= 94;
+			const limited = i === 8 || ipv6;
+			const geo = i >= 10 || i === 8;
+			return { source: 'Set ' + i, enabled: !disabled && !limited, limited,
+				exit: disabled ? 'off' : [0, 1, 9, 10].includes(i) ? 'direct' : 'node:Node ' + (i % 5),
+				kind: ipv6 ? 'IP-CIDR6' : geo ? j ? 'GEOIP' : 'GEOSITE' : 'DOMAIN',
+				value: ipv6 ? '2001:db8::/32' : geo ? 'lab' : 'domain-' + i + '-' + j + '.test',
+				...(i === 8 && { protocol: 'http tls quic', inbound: 'tproxy' }) };
+		}));
+	return { revision: 2, imported: true, preferredNode: nodeName, hasDraft: true,
+		feeds, nodes, tests, nodeFeeds, settings: { device: '', selected: nodeName, default: 'proxy', rules } };
+}
+
 function frame(readonly) {
 	const env = {
 		media, resource, documentroot: '/www', scriptname: '/cgi-bin/luci',
@@ -40,14 +64,14 @@ function frame(readonly) {
 
 function result(data) { return { ok: true, data }; }
 
-function scenario(captureAvailable) {
+function scenario(captureAvailable, initial = {}) {
 	const calls = [];
 	let feed = result({ available: false, connections: [] });
 	let status = {
-		captureAvailable, running: false, enabled: false, revision: 0, activeRevision: 0, previousRevision: 0,
-		nodes: [], imported: false, settings: { device: '', selected: '', default: 'direct', rules: [] }
+		captureAvailable, feeds: [], tests: [], nodeFeeds: [], running: false, enabled: false, revision: 0, activeRevision: 0, previousRevision: 0,
+		nodes: [], imported: false, settings: { device: '', selected: '', default: 'direct', rules: [] }, ...initial
 	};
-	let conflict = '';
+	let applyError = '';
 	let diagnosticsError = '';
 
 	function rpc({ id, method, params }) {
@@ -59,9 +83,14 @@ function scenario(captureAvailable) {
 		switch (action) {
 			case 'status': response = result(status); break;
 			case 'diagnostics':
-				response = diagnosticsError ? { ok: false, error: diagnosticsError } : result({ ...status, conflict });
+				response = diagnosticsError ? { ok: false, error: diagnosticsError } : result(status);
 				break;
 			case 'connections': response = feed; break;
+			case 'saveDraft':
+				assert.equal(input.revision, status.revision);
+				status = { ...status, hasDraft: true, settings: input.settings, revision: status.revision + 1 };
+				response = result(status);
+				break;
 			case 'inspect':
 				assert.equal(input.url, 'https://subscription.example.test/feed');
 				response = result({ token: 'test-confirmation', count: 1, revision: status.revision });
@@ -69,7 +98,8 @@ function scenario(captureAvailable) {
 			case 'import':
 				assert.equal(input.token, 'test-confirmation');
 				assert.equal(input.revision, status.revision);
-				status = { ...status, revision: 1, imported: true, nodes: [nodeName], refreshed: timestamp };
+				status = { ...status, revision: 1, feeds: [{ id: 'src', name: 'Site', count: 1, schedule }],
+					nodeFeeds: ['src'], imported: true, nodes: [nodeName], refreshed: timestamp };
 				response = result(status);
 				break;
 			case 'refresh': response = { ok: false, error: '测试订阅暂不可用' }; break;
@@ -83,9 +113,10 @@ function scenario(captureAvailable) {
 				assert(captureAvailable, 'The preview build must never request apply');
 				assert.equal(input.revision, status.revision);
 				assert.equal(input.settings.device, '192.0.2.28');
-				if (conflict) {
-					status = { ...status, lastError: { stage: '接管检查', message: conflict, at: timestamp } };
-					response = { ok: false, error: conflict };
+				if (applyError) {
+					status = { ...status, lastError: { stage: '接管检查', message: applyError, at: timestamp } };
+					response = { ok: false, error: applyError };
+					applyError = '';
 					break;
 				}
 				status = { ...status, revision: status.revision + 1, activeRevision: status.revision + 1,
@@ -100,7 +131,7 @@ function scenario(captureAvailable) {
 	return {
 		rpc, calls,
 		setFeed(value) { feed = value; },
-		setConflict(value) { conflict = value; },
+		failNextApply(value) { applyError = value; },
 		setDiagnosticsError(value) { diagnosticsError = value; },
 		externalChange(device, value) {
 			status = { ...status, revision: status.revision + 1,
@@ -182,6 +213,61 @@ async function configureRule(page) {
 	await click(page, '返回列表');
 }
 
+async function checkNative(page, fixture) {
+	await go(page, 'subscriptions', '订阅与节点', true);
+	await page.locator('.sv-feed-row').last().waitFor();
+	assert.equal(await page.locator('.sv-feed-row').count(), 6);
+	assert.equal(await page.locator('.sv-node').count(), 411);
+	assert.equal(await page.locator('.sv-node input:checked').count(), 1);
+	assert.equal(await page.getByRole('button', { name: '手动刷新' }).count(), 6);
+	await page.locator('.sv-feed-pick').nth(1).click();
+	assert.equal(await page.locator('.sv-node').count(), 29);
+	await click(page, '手动节点');
+	assert.equal(await page.locator('.sv-node').count(), 1);
+	assert(await page.locator('.sv-app').evaluate(el => el.scrollWidth <= el.clientWidth));
+	await go(page, 'rules', '分流规则', true);
+	await page.locator('.sv-rule-table').waitFor();
+	assert.equal(await page.locator('.sv-rule-table tbody tr').count(), 15);
+	assert.equal(await page.locator('.sv-rule-exit').nth(2).innerText(), '固定 · Node 2');
+	await click(page, 'Set 8');
+	assert(await page.getByLabel('规则出口', { exact: true }).isDisabled());
+	assert(await page.getByLabel('匹配值', { exact: true }).isDisabled());
+	await click(page, '返回列表');
+	await click(page, 'Set 10');
+	assert.equal(await page.getByLabel('组内匹配').locator('option').count(), 2);
+	assert.equal(await page.getByLabel('规则出口', { exact: true }).locator('option[value="test:test1"]').count(), 0);
+	await page.getByLabel('规则出口', { exact: true }).selectOption('test:test0');
+	await page.getByLabel('传输协议', { exact: true }).selectOption('tcp');
+	await page.getByLabel('入站类型', { exact: true }).selectOption('tproxy');
+	await click(page, '返回列表');
+	await click(page, '保存规则');
+	await page.locator('.sv-feedback').filter({ hasText: '已保存规则' }).waitFor();
+	const saved = fixture.calls.find(c => c.action === 'saveDraft').input.settings.rules;
+	assert.equal(saved.length, 216);
+	assert.equal(saved.filter(r => r.enabled).length, 116);
+	assert.equal(saved.filter(r => r.exit === 'off').length, 5);
+	assert.equal(saved.filter(r => r.limited).length, 95);
+	assert.equal(saved.filter(r => r.exit === 'test:test0').length, 2);
+	assert(saved.some(r => r.network === 'tcp' && r.inbound === 'tproxy'));
+	await go(page, 'settings', '设置与诊断', true);
+	await seen(page, '已保存 · 未应用');
+	await seen(page, '已接管 0 台');
+	assert.equal(await page.getByLabel('测试设备 IPv4').inputValue(), '');
+	await page.getByLabel('同时接管路由器本机 IPv4').check();
+	await page.getByLabel('远端 DoH', { exact: true }).fill('https://resolver.test/dns-query');
+	await page.getByLabel('远端 DoH 走默认代理').check();
+	await page.getByLabel('直连 DNS 匹配', { exact: true }).fill('+.example.test\ngeosite:lab');
+	await page.getByLabel('静态解析', { exact: true }).fill('host.example.test=192.0.2.9');
+	await click(page, '保存草稿');
+	await page.locator('.sv-feedback').filter({ hasText: '已保存草稿' }).waitFor();
+	const settings = fixture.calls.filter(c => c.action === 'saveDraft').at(-1).input.settings;
+	assert.equal(settings.router, true);
+	assert.deepEqual(settings.dns.directFor, ['+.example.test', 'geosite:lab']);
+	assert.equal(settings.dns.viaProxy, true);
+	await seen(page, '已接管 0 台');
+	assert(!fixture.calls.some(c => ['select', 'inspect', 'refresh', 'apply', 'rollback', 'disable'].includes(c.action)));
+}
+
 async function checkCapture(page, fixture) {
 	await go(page, 'settings', '设置与诊断');
 	await page.getByLabel('测试设备 IPv4').fill('192.0.2.28');
@@ -190,12 +276,11 @@ async function checkCapture(page, fixture) {
 	await heading(page, '首次启用与配置应用');
 	await seen(page.locator('.sv-dialog'), '待接管');
 	// Simulate a new conflict between preflight and the atomic apply.
-	fixture.setConflict('测试防火墙冲突');
+	fixture.failNextApply('测试防火墙冲突');
 	await click(page, '确认启用');
 	await page.locator('.sv-feedback').filter({ hasText: '测试防火墙冲突' }).waitFor();
 	await click(page, '关闭');
 	await seen(page, '已接管 0 台');
-	fixture.setConflict('');
 	await page.getByRole('button', { name: '预览并应用', disabled: false }).waitFor();
 	await click(page, '预览并应用');
 	await click(page, '确认启用');
@@ -220,6 +305,8 @@ async function checkConnections(page, fixture) {
 		}))
 	] }));
 	await go(page, 'overview', '概览');
+	await heading(page, '快捷入口');
+	await page.locator('.sv-shortcuts').getByText(/未命中时使用直连/).waitFor();
 	await seen(page, '查看全部连接');
 	await page.locator('.sv-live .sv-path').waitFor();
 	assert.equal(await page.locator('.sv-line:visible').count(), 3);
@@ -313,9 +400,49 @@ async function checkPolling(page, fixture) {
 	await page.getByRole('button', { name: 'external.example.test', exact: true }).waitFor();
 }
 
+async function checkDNSPicker(browser) {
+	const a = 'Lab node A', b = '日本 Lab B <b>safe</b>';
+	const fixed = (match, name) => ({ match, exit: 'node:' + name });
+	const existing = [fixed('geosite:video', a), fixed('geosite:media', a), fixed('separator.test', b), fixed('later.test', a)];
+	const fixture = scenario(true, { nodes: [...Array.from({ length: 60 }, (_, i) => 'Node ' + i), a, b], imported: true,
+		settings: { device: '192.0.2.28', selected: a, default: 'proxy', rules: [], dns: {
+			direct: 'system', remote: 'https://resolver.example.test/dns-query', routes: existing
+		} } });
+	const { page, errors } = await open(browser, fixture, { viewport: { width: 390, height: 844 } });
+	try {
+		await go(page, 'settings', '设置与诊断', true);
+		assert.equal(await page.getByLabel('出口组 1的匹配条件').inputValue(), 'geosite:video\ngeosite:media');
+		assert.equal(await page.locator('.sv-dns-route').count(), 3, 'non-adjacent rows must not be merged');
+		await click(page, '新增出口组');
+		await page.getByLabel('出口组 4的匹配条件').fill('geosite:extra\n+.media.test');
+		await page.getByLabel('出口组 4的固定出口').click();
+		let search = page.getByRole('searchbox', { name: '搜索节点名称', exact: true }).filter({ visible: true });
+		await search.fill('not a node');
+		await seen(page, '没有匹配的节点');
+		await search.press('Escape');
+		assert.equal(await page.locator('.sv-dns-node-picker[open]').count(), 0);
+		await page.getByLabel('出口组 4的固定出口').click();
+		await search.fill('日本');
+		await search.press('ArrowDown');
+		const choice = page.getByRole('button', { name: b, exact: true });
+		assert.equal(await choice.evaluate(node => node === document.activeElement && !node.querySelector('b')), true);
+		await choice.press('Enter');
+		assert.equal(await page.getByLabel('出口组 4的固定出口').textContent(), b);
+		await page.getByLabel('节点服务器 DNS', { exact: true }).fill('+.nodes.example.test=127.0.0.1:15380');
+		await click(page, '保存草稿');
+		await page.locator('.sv-feedback').filter({ hasText: '已保存草稿' }).waitFor();
+		const savedDNS = fixture.calls.find(c => c.action === 'saveDraft')?.input.settings.dns;
+		assert.deepEqual(savedDNS.routes, [...existing, fixed('geosite:extra', b), fixed('+.media.test', b)]);
+		assert.deepEqual(savedDNS.nodeResolvers, [{ match: '+.nodes.example.test', resolver: '127.0.0.1:15380' }]);
+		assert(!fixture.calls.some(c => ['apply', 'disable', 'rollback'].includes(c.action)));
+		assert.deepEqual(errors, []);
+	} finally { await page.close(); }
+}
+
 async function main() {
 	const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
 	try {
+		await checkDNSPicker(browser);
 		const full = scenario(true);
 		const { page, errors } = await open(browser, full, { viewport: { width: 1200, height: 900 } });
 		await heading(page, '先用一台设备验证分流');
@@ -341,9 +468,16 @@ async function main() {
 		assert.deepEqual(locked.errors, []);
 		await locked.page.close();
 
-		const reader = await open(browser, scenario(true), { readonly: true });
+		const offline = scenario(false, nativeCatalog());
+		const native = await open(browser, offline, { viewport: { width: 390, height: 844 } });
+		await checkNative(native.page, offline);
+		assert.deepEqual(native.errors, []);
+		await native.page.close();
+
+		const reader = await open(browser, scenario(true, nativeCatalog()), { readonly: true });
 		await go(reader.page, 'subscriptions', '订阅与节点');
 		assert(await reader.page.getByRole('button', { name: '导入订阅', exact: true }).isDisabled());
+		assert(await reader.page.getByRole('button', { name: '手动刷新', exact: true }).first().isDisabled());
 		assert.deepEqual(reader.errors, []);
 		console.log('Sailvia LuCI smoke passed (native loader, JSON-RPC, all five views, mobile, theme, preview lock and read-only).');
 	} finally {

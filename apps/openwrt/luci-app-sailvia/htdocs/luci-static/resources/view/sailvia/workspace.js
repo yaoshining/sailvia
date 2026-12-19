@@ -21,8 +21,10 @@ var tabs = {
 const refreshSeconds = 2;
 const maxConnectionAge = 10000;
 var methods = {
-	status: [], diagnostics: [], connections: [], inspect: ['revision', 'url'], import: ['revision', 'token'],
-	refresh: ['revision'], preview: ['revision', 'settings'], apply: ['revision', 'settings'],
+	status: [], diagnostics: [], connections: [],
+	inspect: ['revision', 'url', 'feedId', 'name', 'schedule'], import: ['revision', 'token'],
+	refresh: ['revision', 'feedId'], editFeed: ['revision', 'feedId', 'name', 'schedule'], removeFeed: ['revision', 'feedId'],
+	saveDraft: ['revision', 'settings'], preview: ['revision', 'settings'], apply: ['revision', 'settings'],
 	disable: ['revision'], rollback: ['revision'], select: ['revision', 'node']
 };
 var calls = {};
@@ -62,7 +64,7 @@ return view.extend({
 
 	render(data) {
 		this.main = box('sv-workspace');
-		const page = box('sailvia sv-app', el('link', { rel: 'stylesheet', href: L.resource('sailvia/style.css') + '?v=3' }), this.main);
+		const page = box('sailvia sv-app', el('link', { rel: 'stylesheet', href: L.resource('sailvia/style.css') + '?v=6' }), this.main);
 		w.theme(page);
 		window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => w.theme(page));
 		new MutationObserver(() => w.theme(page)).observe(document.body, { attributes: true, attributeFilter: ['theme'] });
@@ -99,7 +101,7 @@ return view.extend({
 	},
 
 	resetDraft() {
-		this.draft = JSON.parse(JSON.stringify(this.status.settings));
+		this.draft = JSON.parse(JSON.stringify(this.status.draft || this.status.settings));
 		this.draft.rules = this.draft.rules || [];
 		this.draft.selected = this.status.preferredNode || this.draft.selected;
 		this.draftRevision = this.status.revision;
@@ -148,7 +150,7 @@ return view.extend({
 			}
 			this.status = data;
 			this.diagnosticLoaded = false;
-			if (action === 'refresh' || action === 'import') {
+			if (['refresh', 'import', 'editFeed', 'removeFeed'].includes(action)) {
 				this.subscriptionError = '';
 				this.nodeChoice = '';
 				this.nodeQuery = '';
@@ -172,10 +174,11 @@ return view.extend({
 			this.draw();
 		} catch (error) {
 			const message = error.message || '后台请求失败';
-			this.log(({ import: '订阅导入', select: '选择出口', refresh: '订阅刷新', preview: '配置校验',
+			this.log(({ saveDraft: '保存规则', editFeed: '编辑订阅', removeFeed: '删除订阅', import: '订阅导入', select: '选择出口', refresh: '订阅刷新', preview: '配置校验',
 				apply: '配置应用', rollback: '恢复配置', disable: '停用接管' })[action] + '失败', true);
 			if (action === 'refresh') {
 				this.subscriptionError = message;
+				this.lastRefreshId = args[1];
 				if (this.tab() === 'subscriptions') {
 					this.note('');
 					subscriptions.render(this);
@@ -189,7 +192,7 @@ return view.extend({
 				this.draw();
 				settings.result(this, this.status, message);
 			}
-			if (action === 'preview' && this.tab() === 'rules' && rules.showError(this, message)) {
+			if (['preview', 'saveDraft'].includes(action) && this.tab() === 'rules' && rules.showError(this, message)) {
 				this.note('');
 				return;
 			}

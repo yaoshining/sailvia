@@ -30,13 +30,15 @@ type failure struct {
 }
 
 type engine struct {
-	cmd     *exec.Cmd
-	done    chan struct{}
-	started time.Time
-	version string
+	legacyRules [32]byte
+	cmd         *exec.Cmd
+	done        chan struct{}
+	started     time.Time
+	version     string
 }
 
 type subscriptionPreview struct {
+	feed         Feed
 	subscription Subscription
 	token        string
 	revision     uint64
@@ -44,6 +46,9 @@ type subscriptionPreview struct {
 }
 
 type service struct {
+	stopping   bool
+	readOnly   bool
+	fetching   bool
 	pending    *subscriptionPreview
 	mu         sync.Mutex
 	state      State
@@ -93,7 +98,28 @@ func coreRequest(socket, method, path, body string, result any) error {
 var coreRuleIndex = regexp.MustCompile("rules\\[([0-9]+)\\]")
 
 func (s *service) validate(snapshot *Snapshot) (map[string]any, error) {
-	cfg, err := buildConfig(snapshot.Settings, snapshot.Nodes, filepath.Dir(s.statePath), s.coreSocket)
+	dataDir := s.dataDir(snapshot)
+	if snapshot.Settings.SystemGeo {
+		rules := snapshot.Settings.Rules
+		if d := snapshot.Settings.DNS; d != nil {
+			for _, selector := range d.DirectFor {
+				if dnsGeoMatch(selector) {
+					rules = append(append([]Rule(nil), rules...), Rule{Kind: "GEOSITE", Enabled: true})
+					break
+				}
+			}
+			for _, selector := range d.Routes {
+				if dnsGeoMatch(selector.Match) {
+					rules = append(append([]Rule(nil), rules...), Rule{Kind: "GEOSITE", Enabled: true})
+					break
+				}
+			}
+		}
+		if err := copyGeoFiles("/usr/share/v2ray", dataDir, rules); err != nil {
+			return nil, err
+		}
+	}
+	cfg, err := compileConfig(snapshot, dataDir, s.coreSocket)
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +128,7 @@ func (s *service) validate(snapshot *Snapshot) (map[string]any, error) {
 		return nil, errors.New("无法写入待验证配置")
 	}
 	defer os.Remove(path)
-	args := []string{"-t", "-d", filepath.Dir(s.statePath), "-f", path}
+	args := []string{"-t", "-d", dataDir, "-f", path}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, s.binary, args...)
@@ -138,7 +164,7 @@ func (s *service) validate(snapshot *Snapshot) (map[string]any, error) {
 	return nil, errors.New("Mihomo 拒绝配置，请检查订阅节点")
 }
 
-func (s *service) launch(cfg map[string]any) error {
+func (s *service) launch(cfg map[string]any, dataDir string) error {
 	path := filepath.Join(s.dir, "core.json")
 	if err := writeJSON(path, cfg); err != nil {
 		return errors.New("无法写入 Mihomo 运行配置")
@@ -146,7 +172,7 @@ func (s *service) launch(cfg map[string]any) error {
 	if err := os.Remove(s.coreSocket); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return errors.New("无法清理 Mihomo 控制端")
 	}
-	cmd := exec.Command(s.binary, "-d", filepath.Dir(s.statePath), "-f", path)
+	cmd := exec.Command(s.binary, "-d", dataDir, "-f", path)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	if err := cmd.Start(); err != nil {
 		return errors.New("无法启动 Mihomo")
@@ -229,6 +255,11 @@ func (s *service) preflight(snapshot *Snapshot) (map[string]any, scope, error) {
 	if err != nil {
 		return nil, scope{}, err
 	}
+	lan.ports = snapshot.Settings.Ports
+	lan.router = snapshot.Settings.Router
+	if err := lan.ports.validate(); err != nil {
+		return nil, scope{}, err
+	}
 	if err := checkBridgeFilters(os.DirFS("/"), lan.iface); err != nil {
 		return nil, scope{}, err
 	}
@@ -236,7 +267,7 @@ func (s *service) preflight(snapshot *Snapshot) (map[string]any, scope, error) {
 	if s.active != nil {
 		pid = s.active.cmd.Process.Pid
 	}
-	if err := checkConflicts(pid); err != nil {
+	if err := checkConflicts(pid, &lan); err != nil {
 		return nil, scope{}, err
 	}
 	cfg, err := s.validate(snapshot)
@@ -254,28 +285,27 @@ func (s *service) switchRuntime(snapshot *Snapshot) error {
 	if err := s.stopRuntime(); err != nil {
 		return err
 	}
-	if err := nftApply(guardRules()+captureRules(lan), true); err != nil {
-		return errors.New("nftables 接管规则预检失败，请检查内核 TPROXY 支持")
-	}
-	if err := checkRouteTableFree(); err != nil {
+	if err := prepareNetwork(lan); err != nil {
 		return err
-	}
-	if err := nftApply(guardRules(), false); err != nil {
-		return errors.New("无法保护 Sailvia 的内部监听端口")
 	}
 	if err := setupRoutes(); err != nil {
 		return err
 	}
-	if err := s.launch(cfg); err != nil {
+	if err := s.launch(cfg, s.dataDir(snapshot)); err != nil {
 		return err
 	}
-	if err := checkConflicts(s.active.cmd.Process.Pid); err != nil {
+	if err := checkConflicts(s.active.cmd.Process.Pid, &lan); err != nil {
 		return err
 	}
-	if err := nftApply(captureRules(lan), false); err != nil {
-		return errors.New("无法启用 Sailvia 接管规则")
+	if err := enableNetwork(lan); err != nil {
+		return err
 	}
-	return nil
+	if firewallBackend == "fw3" {
+		s.active.legacyRules, err = legacyFingerprint(lan.router)
+	} else if lan.router {
+		s.active.legacyRules, err = nftFingerprint()
+	}
+	return err
 }
 
 func (s *service) record(stage string, err error) error {
@@ -344,8 +374,13 @@ var upstreamSpecial = []netip.Prefix{
 
 func subscriptionURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || (u.Port() != "" && u.Port() != "443") || len(raw) > 4096 {
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || strings.HasSuffix(u.Host, ":") || strings.ContainsAny(raw, " \r\n\t\\") || len(raw) > 4096 {
 		return nil, errors.New("请填写公开 HTTPS 订阅地址")
+	}
+	if u.Port() != "" {
+		if p, err := strconv.ParseUint(u.Port(), 10, 16); err != nil || p == 0 {
+			return nil, errors.New("无效的 HTTPS 订阅端口")
+		}
 	}
 	return u, nil
 }
@@ -385,21 +420,28 @@ func subscriptionDial(ctx context.Context, network, address string) (net.Conn, e
 	return nil, errors.New("订阅主机无法访问")
 }
 
-func fetchSubscription(raw string) (Subscription, error) {
-	u, err := subscriptionURL(raw)
+func fetchSubscription(feed Feed) (Subscription, error) {
+	u, err := subscriptionURL(feed.URL)
 	if err != nil {
 		return Subscription{}, err
 	}
 	transport := &http.Transport{DialContext: subscriptionDial, TLSHandshakeTimeout: 4 * time.Second}
 	defer transport.CloseIdleConnections()
 	client := http.Client{Transport: transport, Timeout: 12 * time.Second, CheckRedirect: func(req *http.Request, previous []*http.Request) error {
-		if len(previous) >= 4 || !strings.EqualFold(req.URL.Hostname(), u.Hostname()) {
+		if len(previous) >= 4 || !strings.EqualFold(req.URL.Host, u.Host) {
 			return errors.New("订阅重定向超出当前域名或次数限制")
 		}
 		_, err := subscriptionURL(req.URL.String())
 		return err
 	}}
-	response, err := client.Get(u.String())
+	req, err := http.NewRequest(http.MethodGet, u.String(), nil)
+	if err != nil {
+		return Subscription{}, errors.New("无效的 HTTPS 订阅地址")
+	}
+	if feed.UserAgent != "" {
+		req.Header.Set("User-Agent", feed.UserAgent)
+	}
+	response, err := client.Do(req)
 	if err != nil {
 		return Subscription{}, errors.New("订阅下载失败，请检查地址、网络和有效期")
 	}
@@ -411,30 +453,20 @@ func fetchSubscription(raw string) (Subscription, error) {
 	if err != nil || len(blob) > maxInput {
 		return Subscription{}, errors.New("无法读取订阅内容或内容超过 4 MiB")
 	}
-	nodes, err := parseNodes(blob)
+	nodes, err := parseFeed(blob)
 	if err != nil {
 		return Subscription{}, err
 	}
-	return Subscription{URL: u.String(), Nodes: nodes, Refreshed: time.Now()}, nil
+	remaining, expires := feedUsage(response.Header.Get("Subscription-Userinfo"))
+	return Subscription{URL: u.String(), Nodes: nodes, Refreshed: time.Now(), Remaining: remaining, Expires: expires}, nil
 }
 
-func (s *service) inspectSubscription(raw string) (Subscription, error) {
-	sub, err := fetchSubscription(raw)
-	if err != nil {
-		return Subscription{}, s.record("订阅更新", err)
-	}
-	if _, err := s.validate(&Snapshot{Settings: Settings{Default: "direct"}, Nodes: sub.Nodes}); err != nil {
-		return Subscription{}, s.record("订阅校验", err)
-	}
-	return sub, nil
-}
-
-func (s *service) stageSubscription(sub Subscription) (any, error) {
+func (s *service) stageSubscription(sub Subscription) (map[string]any, error) {
 	var key [16]byte
 	if _, err := rand.Read(key[:]); err != nil {
 		return nil, errors.New("无法创建订阅预览")
 	}
 	token := hex.EncodeToString(key[:])
-	s.pending = &subscriptionPreview{subscription: sub, token: token, revision: s.state.Revision, expires: time.Now().Add(2 * time.Minute)}
+	s.pending = &subscriptionPreview{subscription: sub, feed: Feed{ID: token[:16], URL: sub.URL, Name: "订阅 1", Schedule: Schedule{Week: 7, Interval: 1}}, token: token, revision: s.state.Revision, expires: time.Now().Add(2 * time.Minute)}
 	return map[string]any{"token": token, "count": len(sub.Nodes), "revision": s.state.Revision}, nil
 }

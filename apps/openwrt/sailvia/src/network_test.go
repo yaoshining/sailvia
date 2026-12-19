@@ -8,6 +8,48 @@ import (
 	"testing/fstest"
 )
 
+func TestCaptureRouteDump(t *testing.T) {
+	for _, input := range []string{`[]`, `[{"dst":"default","dev":"wan0"},{"dst":"local","table":"255"},{"dst":"default","table":"999"}]`} {
+		if err := checkRouteDump([]byte(input)); err != nil {
+			t.Fatalf("failed to establish the capture table is free: %v", err)
+		}
+	}
+	for _, input := range []string{`[{"dst":"default","table":"17891"}]`, `[{"dst":"default","table":17891}]`} {
+		if err := checkRouteDump([]byte(input)); err == nil || !strings.Contains(err.Error(), "已被其他服务使用") {
+			t.Fatalf("missed populated capture table: %v", err)
+		}
+	}
+	for _, input := range []string{``, `null`, `{}`, `[{}]`, `[{"dst":"default","table":"unresolved"}]`, `[{"dst":"default","table":null}]`, `[]\nnot JSON`} {
+		if err := checkRouteDump([]byte(input)); err == nil || !strings.Contains(err.Error(), "格式不明") {
+			t.Fatalf("unexpected readback accepted: %q -> %v", input, err)
+		}
+	}
+}
+
+func TestFW3PolicyCoexistence(t *testing.T) {
+	lan := &scope{iface: "br-lan", device: "192.0.2.28"}
+	other := "0: from all lookup local\n1001: from all iif eth1 lookup 1\n2001: from all fwmark 0x100/0x3f00 lookup 1\n2061: from all fwmark 0x3d00/0x3f00 blackhole\n32766: from all lookup main\n32767: from all lookup default\n"
+	if err := checkPolicyRules(other, false, true, lan); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPolicyRules(other, false, false, lan); err == nil {
+		t.Fatal("unexpected fw4 policy change")
+	}
+	own := "100: from all fwmark 0x40000000/0x40000000 lookup 17891\n"
+	if err := checkPolicyRules(other+own, true, true, lan); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPolicyRules(other+"50: from all iif eth1 lookup 1\n", false, true, lan); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{own, "100: from all lookup 1\n", "999: from all fwmark 0x50535732 lookup 999\n",
+		"2010: from all lookup 17891\n", "50: from all lookup 1\n", "50: not from all iif eth1 lookup 1\n"} {
+		if err := checkPolicyRules(other+line, false, true, lan); err == nil {
+			t.Fatalf("unrejected policy conflict: %q", line)
+		}
+	}
+}
+
 func TestCaptureScope(t *testing.T) {
 	lan := []byte(`{"up":true,"l3_device":"br-lan","ipv4-address":[
 		{"address":"192.0.2.1","mask":24},{"address":"198.51.100.1","mask":24}]}`)
@@ -68,6 +110,10 @@ else
   echo "$line" >> "$TRACE"
 fi`,
 		"ip": `if [ "$3" = del ]; then exit 2; fi
+if [ "$*" = "-4 -N -j route show table all" ]; then
+  if [ "$FAIL" = route ]; then echo '[{"dst":"default","table":"17891"}]'; else echo '[]'; fi
+  exit 0
+fi
 if [ "$2" = "$FAIL" ]; then echo remaining; fi`,
 		"conntrack": `if [ "$1" = -D ]; then exit 1; fi
 if [ "$FAIL" = dns ]; then echo remaining; fi`,

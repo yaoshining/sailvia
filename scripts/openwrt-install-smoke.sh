@@ -117,9 +117,11 @@ runtime() {
 		grep -q 'sailvia/workspace' /usr/share/luci/menu.d/luci-app-sailvia.json
 		echo 'PASS: E20C preview rejects apply through native rpcd, creates no active state and starts no core'
 	fi
-	guest='{"ubus_rpc_session":"00000000000000000000000000000000","scope":"ubus","object":"sailvia","function":"apply"}'
-	[ "$(ubus call session access "$guest" | jsonfilter -e '@.access')" = false ]
-	echo 'PASS: rpcd registered Sailvia, default capture is disabled, guest cannot apply'
+	for method in apply saveDraft editFeed removeFeed inspect refresh import; do
+		guest=$(printf '{"ubus_rpc_session":"00000000000000000000000000000000","scope":"ubus","object":"sailvia","function":"%s"}' "$method")
+		[ "$(ubus call session access "$guest" | jsonfilter -e '@.access')" = false ]
+	done
+	echo 'PASS: rpcd registered Sailvia, capture disabled, guest cannot apply or edit subscriptions and rules'
 	kill "$service_pid"
 	wait "$service_pid" || :
 	service_pid=

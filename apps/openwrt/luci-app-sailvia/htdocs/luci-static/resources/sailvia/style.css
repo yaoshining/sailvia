@@ -203,6 +203,20 @@
 .sailvia :is(.sv-search, .sv-picker) { display: flex; align-items: center; color: var(--muted); position: relative; }
 .sailvia :is(.sv-search, .sv-picker) > svg { position: absolute; left: 12px; pointer-events: none; }
 .sailvia :is(.sv-search, .sv-picker) :is(input[type=search], select) { padding-left: 35px; height: 36px; }
+.sailvia .sv-dns-route { padding: 12px; border: 1px solid var(--line); border-radius: 9px; }
+.sailvia .sv-dns-route .sv-form { align-items: start; }
+.sailvia .sv-dns-node-picker { min-width: 0; border: 1px solid var(--input); border-radius: 7px; background: var(--surface); }
+.sailvia .sv-dns-node-picker > summary { padding: 9px 12px; color: var(--ink); cursor: pointer; overflow-wrap: anywhere; }
+.sailvia .sv-dns-node-picker > summary[aria-disabled=true] { cursor: default; }
+.sailvia .sv-dns-node-panel { padding: 8px; border-top: 1px solid var(--line); gap: 6px; }
+.sailvia .sv-dns-node-panel > small { color: var(--muted); }
+.sailvia .sv-dns-node-list { display: grid; gap: 2px; max-height: 210px; overflow-y: auto; }
+.sailvia .sv-dns-node-option {
+	border: 1px solid transparent; border-radius: 5px; padding: 6px 8px; background: transparent;
+	color: var(--ink); text-align: start; overflow-wrap: anywhere; cursor: pointer;
+}
+.sailvia .sv-dns-node-option[aria-pressed=true] { border-color: var(--input); color: var(--accent); }
+.sailvia .sv-dns-node-option:is(:hover, :focus-visible) { background: var(--inset); border-color: var(--accent); }
 .sailvia input::placeholder { color: var(--muted); opacity: .9; }
 .sailvia :is(input[type=radio], input[type=checkbox]) { appearance: auto; width: 17px; height: 17px; margin: 0; flex: none; accent-color: var(--blue); }
 .sailvia input[aria-invalid=true] { border-color: var(--red); }
@@ -316,6 +330,55 @@
 .sailvia .sv-path li:last-child .sv-line { display: none; }
 
 /* Subscriptions */
+.sailvia .sv-feeds .sv-sub-header { flex-wrap: wrap; padding-block: 16px; }
+.sailvia .sv-feeds .sv-notice { margin: 0 var(--pad) 14px; }
+.sailvia .sv-feed-filters { gap: 2px; padding: 3px; border-radius: 8px; background: var(--inset); }
+.sailvia .sv-feed-filters .sv-button { min-height: 30px; padding: 4px 10px; color: var(--muted); }
+.sailvia .sv-feed-filters .sv-button[aria-pressed=true] { background: var(--surface); color: var(--accent); box-shadow: var(--shadow); }
+.sailvia .sv-feed-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border-top: 1px solid var(--line); }
+.sailvia .sv-feed-row > .sv-actions { padding-right: var(--pad); gap: 6px; }
+.sailvia .sv-feed-row .sv-feed-pick {
+	display: grid;
+	grid-template-columns: minmax(0, 1.2fr) minmax(180px, 1fr) minmax(0, 1fr);
+	gap: 12px;
+	padding: 10px var(--pad);
+	text-align: left;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	font-weight: 400;
+	border: 0;
+	border-radius: 0;
+	background: transparent;
+	outline-offset: -3px;
+}
+.sailvia .sv-feed-row:has([aria-pressed=true]) { background: var(--trace); box-shadow: inset 3px 0 var(--blue); }
+.sailvia .sv-feed-pick[aria-pressed=true] strong { color: var(--accent); }
+.sailvia .sv-feed-pick > span { display: grid; min-width: 0; gap: 3px; }
+.sailvia .sv-feed-pick .sv-flex { gap: 7px; flex-wrap: wrap; }
+.sailvia .sv-feed-pick strong { font-size: 15px; }
+.sailvia .sv-feed-options { gap: 24px; margin-top: 8px; }
+.sailvia .sv-feed-timing { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.sailvia .sv-tests > p { margin: 4px 0 12px; }
+.sailvia .sv-tests > .sv-between { border-top: 1px solid var(--line); padding-block: 10px; }
+.sailvia .sv-node-grid > .sv-empty { grid-column: 1 / -1; }
+.sailvia .sv-node-panel h3 { flex: none; }
+@container sailvia (max-width: 910px) {
+	.sailvia .sv-feed-row .sv-feed-pick { grid-template-columns: minmax(0, 1fr) minmax(180px, 1fr); gap: 4px 12px; }
+	.sailvia .sv-feed-pick .sv-feed-meta { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 2px 14px; }
+	.sailvia .sv-feed-pick .sv-feed-meta:empty { display: none; }
+}
+@container sailvia (max-width: 700px) {
+	.sailvia .sv-feed-row { grid-template-columns: minmax(0, 1fr); }
+	.sailvia .sv-feed-row > .sv-actions { justify-content: flex-end; padding: 0 var(--pad) 6px; }
+	.sailvia .sv-feed-row .sv-feed-pick { padding-block: 12px 4px; }
+	.sailvia .sv-sub-layout .sv-node-panel { order: -1; }
+}
+@container sailvia (max-width: 490px) {
+	.sailvia .sv-feeds .sv-sub-header > .sv-actions { width: 100%; justify-content: space-between; }
+	.sailvia .sv-feed-filters .sv-button { padding-inline: 6px; font-size: 13px; }
+	.sailvia .sv-feed-row .sv-feed-pick { grid-template-columns: minmax(0, 1fr); }
+	.sailvia .sv-feed-pick > .sv-feed-name, .sailvia .sv-feed-pick > .sv-feed-plan { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; }
+}
 .sailvia .sv-sub-header > .sv-flex { gap: 16px; }
 .sailvia .sv-sub-header .sv-stamp { width: 48px; height: 48px; }
 .sailvia .sv-sub-header p { margin-top: 6px; flex-wrap: wrap; }
@@ -341,6 +404,30 @@
 /* Rules */
 .sailvia .sv-rule-layout { grid-template-columns: minmax(0, 1.96fr) minmax(340px, 1fr); align-items: start; }
 .sailvia .sv-rule-head p { margin-top: 4px; }
+.sailvia .sv-rule-table.sv-rule-groups tbody tr { cursor: pointer; }
+.sailvia .sv-rule-table.sv-rule-groups :is(th, td):nth-child(2) { width: 8%; }
+.sailvia .sv-rule-table.sv-rule-groups :is(th, td):nth-child(3) { width: 17%; }
+.sailvia .sv-rule-table.sv-rule-groups :is(th, td):nth-child(5) { width: 23%; }
+.sailvia .sv-rule-table.sv-rule-groups :is(th, td):last-child { width: 6%; }
+.sailvia .sv-rule-table.sv-rule-groups :is(th, td):is(:first-child, :nth-child(6), :last-child) { padding-inline: 4px; text-align: center; }
+.sailvia .sv-rule-groups .sv-rule-value { max-width: 100%; }
+.sailvia .sv-rule-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.sailvia .sv-rule-summary small { flex-basis: 100%; }
+.sailvia .sv-rule-table .sv-rule-summary .sv-tag { max-width: 100%; white-space: normal; font: 500 12px/18px var(--mono); padding: 3px 7px; }
+.sailvia .sv-editor select.sv-rule-members:not([multiple]) { height: auto; padding: 4px; background: var(--surface); }
+.sailvia .sv-rule-members option { padding: 6px; font-size: 13px; border-radius: 4px; }
+.sailvia .sv-rule-layout .sv-editor .sv-footer { flex-wrap: wrap; padding-inline: 14px; }
+.sailvia .sv-rule-layout .sv-editor .sv-footer .sv-button { padding-inline: 7px; }
+@container sailvia (max-width: 650px) {
+	.sailvia .sv-table table.sv-rule-groups, .sailvia .sv-rule-groups tbody { display: block; min-width: 0; }
+	.sailvia .sv-rule-groups thead { display: none; }
+	.sailvia .sv-table .sv-rule-groups tbody tr { display: grid; grid-template-columns: 28px auto minmax(0, 1fr) auto 26px; align-items: center; gap: 6px 8px; padding: 9px 12px; border-top: 1px solid var(--line); }
+	.sailvia .sv-table .sv-rule-table.sv-rule-groups tbody tr td { padding: 0; min-width: 0; height: auto; width: auto; border: 0; }
+	.sailvia .sv-table .sv-rule-groups tr td:nth-child(4) { grid-area: 2 / 2 / 3 / -1; }
+	.sailvia .sv-table .sv-rule-groups tr td:nth-child(5) { grid-area: 3 / 2 / 4 / -1; }
+	.sailvia .sv-table .sv-rule-groups tr.sv-selected { background: var(--trace); box-shadow: inset 3px 0 var(--blue); }
+	.sailvia .sv-table .sv-rule-groups tr.sv-selected td:first-child { box-shadow: none; }
+}
 .sailvia .sv-rule-head .sv-search { max-width: 207px; }
 .sailvia .sv-table { overflow: auto; }
 .sailvia .sv-table table { background: transparent; border: 0; border-collapse: collapse; box-shadow: none; display: table; width: 100%; min-width: 0; margin: 0; padding: 0; table-layout: fixed; font-size: 14px; }
@@ -354,6 +441,8 @@
 .sailvia .sv-table tr.sv-selected :is(.sv-rule-value, .sv-dest strong, .sv-grab) { color: var(--accent); }
 .sailvia .sv-table .sv-empty { margin: 0 var(--pad); border-top: 1px solid var(--line); }
 .sailvia table.sv-rule-table { min-width: 610px; }
+.sailvia .sv-rule-layout .sv-table { max-height: 62vh; }
+.sailvia .sv-rule-table th { position: sticky; top: 0; z-index: 1; }
 .sailvia .sv-rule-table :is(th, td):first-child { width: 6%; }
 .sailvia .sv-rule-table :is(th, td):nth-child(2) { width: 10%; color: var(--muted); text-align: center; }
 .sailvia .sv-rule-table :is(th, td):nth-child(3) { width: 21%; }
@@ -367,9 +456,18 @@
 .sailvia .sv-rule-table .sv-inactive td { opacity: .65; }
 .sailvia .sv-rule-table .sv-rule-value { color: var(--ink); text-align: left; white-space: normal; font-weight: 550; overflow-wrap: anywhere; padding: 4px 0; margin-right: 5px; }
 .sailvia .sv-rule-value:hover { text-decoration: underline; }
+.sailvia .sv-rule-source { display: block; overflow-wrap: anywhere; color: var(--muted); }
+.sailvia .sv-rule-exit { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
+.sailvia .sv-summary strong { overflow-wrap: anywhere; text-align: right; }
 .sailvia .sv-fallback { padding: var(--pad); background: var(--inset); border-top: 1px solid var(--line); gap: 22px; }
 .sailvia .sv-editor-head { padding: 14px var(--pad); border-bottom: 1px solid var(--line); }
-.sailvia .sv-form { display: grid; gap: 8px; }
+.sailvia .sv-form { display: grid; gap: 8px; min-width: 0; }
+.sailvia .sv-form textarea {
+	width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box;
+	padding: 8px 10px; color: var(--text); background: var(--inset);
+	border: 1px solid var(--input); border-radius: 7px; resize: vertical;
+}
+.sailvia .sv-fallback.sv-wrap { flex-wrap: wrap; }
 .sailvia .sv-form :is(p, [role=alert]):empty { display: none; }
 .sailvia .sv-changes { max-height: 226px; overflow: auto; gap: 12px; }
 .sailvia .sv-change { display: grid; grid-template-columns: max-content 1fr 14px 1fr; align-items: center; gap: 12px; font-size: 14px; }

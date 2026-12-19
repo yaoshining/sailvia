@@ -27,7 +27,7 @@ function table(app, rows, show) {
 				'aria-expanded': String(selected), 'aria-label': (row.targetHost || row.targetIp || '未知') +
 					(row.targetPort ? ':' + row.targetPort : ''), click: () => show(row) },
 				w.target(row, true), icon('chevron-right', 16, 'sv-mobile'),
-				box('sv-mobile sv-mobile-meta', box('sv-flex', icon('laptop', 14), app.hosts[row.sourceIp] || row.sourceIp || '未知',
+				box('sv-mobile sv-mobile-meta', box('sv-flex', icon('laptop', 14), row.routerLocal ? '路由器本机' : app.hosts[row.sourceIp] || row.sourceIp || '未知',
 					icon('arrow-right', 14), icon('navigation', 14, 'sv-orange'), exitName(row)), w.traffic(row)));
 			const hasValue = row.ruleType && row.ruleType.toLowerCase() !== 'match' && row.ruleValue;
 			return el('tr', { class: selected ? 'sv-selected' : '', click: e => { if (!open.contains(e.target)) show(row); } },

@@ -2,6 +2,6 @@
   "luci-app-sailvia": {
     "description": "Read and manage Sailvia",
     "read": { "ubus": { "sailvia": ["status", "diagnostics", "connections"] } },
-    "write": { "ubus": { "sailvia": ["inspect", "import", "refresh", "preview", "apply", "disable", "rollback", "select"] } }
+    "write": { "ubus": { "sailvia": ["editFeed", "removeFeed", "saveDraft", "inspect", "import", "refresh", "preview", "apply", "disable", "rollback", "select"] } }
   }
 }

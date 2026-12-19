@@ -2,11 +2,11 @@
 
 case "$1" in
 	list)
-		printf '%s\n' '{"status":{},"diagnostics":{},"connections":{},"inspect":{"revision":0,"url":""},"import":{"revision":0,"token":""},"refresh":{"revision":0},"preview":{"revision":0,"settings":{}},"apply":{"revision":0,"settings":{}},"disable":{"revision":0},"rollback":{"revision":0},"select":{"revision":0,"node":""}}'
+		printf '%s\n' '{"status":{},"diagnostics":{},"connections":{},"saveDraft":{"revision":0,"settings":{}},"editFeed":{"revision":0,"feedId":"","name":"","schedule":{}},"removeFeed":{"revision":0,"feedId":""},"inspect":{"revision":0,"url":"","feedId":"","name":"","schedule":{}},"import":{"revision":0,"token":""},"refresh":{"revision":0,"feedId":""},"preview":{"revision":0,"settings":{}},"apply":{"revision":0,"settings":{}},"disable":{"revision":0},"rollback":{"revision":0},"select":{"revision":0,"node":""}}'
 		;;
 	call)
 		case "$2" in
-			status|diagnostics|connections|inspect|import|refresh|preview|apply|disable|rollback|select)
+			status|diagnostics|connections|editFeed|removeFeed|saveDraft|inspect|import|refresh|preview|apply|disable|rollback|select)
 				exec /usr/libexec/sailvia/sailvia rpc "$2"
 				;;
 		esac

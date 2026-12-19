@@ -1,6 +1,7 @@
 'use strict';
 'require baseclass';
 'require sailvia.widgets as w';
+'require sailvia.rules as rules';
 
 const { el, box, icon, badge, stamp, title, link, clock, elapsed } = w;
 
@@ -9,7 +10,7 @@ function metrics(status) {
 	const stats = [
 		['clock-3', '运行时长', status.running ? elapsed(status.started) : '未运行'],
 		['monitor-smartphone', '接管设备', active ? '1' : '0', el('small', {}, '台')],
-		['file-check-2', '当前配置', status.activeRevision ? 'v' + status.activeRevision : '未配置',
+		['file-check-2', '当前配置', status.activeRevision ? 'v' + status.activeRevision : status.hasDraft ? '已保存 · 未应用' : '未配置',
 			status.running && status.activeRevision && badge('已生效', 'ok')],
 		['cpu', '代理核心', 'Mihomo', status.version && el('small', {}, status.version)]
 	];
@@ -31,9 +32,10 @@ function onboarding(app) {
 	const state = app.status;
 	const locked = state.captureAvailable === false;
 	const steps = [
-		['准备节点', '从一条 Clash 兼容订阅导入节点，保留本地分流规则。', 'subscriptions', state.imported ? '查看订阅' : '导入订阅', state.imported],
+		['准备节点', state.imported ? (state.feeds || []).length + ' 条订阅 · 共 ' + state.nodes.length + ' 个节点' : '添加订阅，按来源管理节点。',
+			'subscriptions', state.imported ? '查看订阅' : '导入订阅', state.imported],
 		['选择出口', '为默认代理手动选择一个出口节点。', 'subscriptions', '选择节点', !!state.preferredNode],
-		['配置分流规则', '确认规则优先级，设置未匹配时直连或代理。', 'rules', '编辑规则', app.draft.rules.length > 0 || app.draft.default !== 'direct'],
+		['配置分流规则', (state.hasDraft ? '已保存 ' + new Set(app.draft.rules.map((r, i) => r.source || i)).size + ' 组，查看匹配条件与出口。' : '确认规则优先级，设置未匹配时直连或代理。'), 'rules', '编辑规则', app.draft.rules.length > 0 || app.draft.default !== 'direct'],
 		['选择测试设备', locked ? '填写源 IP，预览配置。此版本不会接管流量。' : '确认源 IP，通过接管冲突检查后再手动启用。', 'settings', '设置范围', false]
 	];
 	const next = steps.findIndex(step => !step[4]);
@@ -57,7 +59,7 @@ function onboarding(app) {
 		el('strong', {}, app.feed.state === 'unavailable' ? '核心暂不可用' : '暂无接管流量'),
 		el('p', {}, '仅显示经过 Sailvia 的连接。', el('br', {}), '可在这里查看命中规则和实际出口。'));
 	const hints = [
-		['shield-check', 'sv-green', '只接管选中设备的流量，不改变 LuCI 的管理通道。'],
+		['shield-check', 'sv-green', '只接管选中设备与明确勾选的路由器本机，不改变 LuCI 管理通道。'],
 		['circle-x', 'sv-red', '检测到其他透明代理接管冲突时，会阻止启用。'],
 		['rotate-ccw', 'sv-blue', '首次启动或健康检查失败时，会退出接管，恢复原有网络。']
 	];
@@ -71,8 +73,8 @@ function shortcuts(app) {
 	const current = app.status, settings = current.settings;
 	const count = (settings.rules || []).filter(rule => rule.enabled).length;
 	const items = [
-		['rss', 'orange-bg', '订阅与节点', current.imported ? current.nodes.length + ' 个节点，上次成功更新 ' + clock(current.refreshed, true) : '未导入订阅', 'subscriptions', '选择出口'],
-		['list-ordered', 'info', '分流规则', '已启用 ' + count + ' 条规则，未命中时使用' + (settings.default === 'proxy' ? '默认代理' : '直连'), 'rules', '编辑规则'],
+		['rss', 'orange-bg', '订阅与节点', current.imported ? (current.feeds || []).length + ' 条订阅 · ' + current.nodes.length + ' 个节点' : '未导入订阅', 'subscriptions', '选择出口'],
+		['list-ordered', 'info', '分流规则', '已启用 ' + count + ' 条规则，未命中时使用' + rules.exitName(settings.default, current.tests), 'rules', '编辑规则'],
 		['laptop', 'violet', '接管范围', current.running ? '仅接管 ' + (app.hosts[settings.device] || settings.device) + '，其他设备保持原网络' : '当前未接管设备', 'settings', '调整范围']
 	];
 	return box('sv-card sv-pad sv-shortcuts', title('快捷入口'), items.map(([glyph, tone, label, desc, tab, action]) =>

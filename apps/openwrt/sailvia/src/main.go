@@ -19,22 +19,31 @@ import (
 	"time"
 )
 
-// The E20C iStoreOS 22.03 package pins this at link time because its
-// firmware uses firewall3. An RPC request or a persisted state cannot change it.
+// Locked previews and full trials are distinct builds, never an RPC setting.
 var buildMode = "full"
 
 const previewOnlyMessage = "此构建仅用于 iStoreOS 22.03 界面预览，流量接管已锁定"
 
 type input struct {
-	Token    string   `json:"token"`
-	Revision uint64   `json:"revision"`
-	URL      string   `json:"url"`
-	Settings Settings `json:"settings"`
-	Node     string   `json:"node"`
+	FeedID   string    `json:"feedId"`
+	Name     string    `json:"name"`
+	Schedule *Schedule `json:"schedule"`
+	Token    string    `json:"token"`
+	Revision uint64    `json:"revision"`
+	URL      string    `json:"url"`
+	Settings Settings  `json:"settings"`
+	Node     string    `json:"node"`
 }
 
 type status struct {
+	Feeds            []feedView `json:"feeds"`
+	NodeFeeds        []string   `json:"nodeFeeds"`
+	Tests            []testView `json:"tests"`
+	HasDraft         bool       `json:"hasDraft"`
+	Draft            *Settings  `json:"draft,omitempty"`
+	Backend          string     `json:"backend"`
 	CaptureAvailable bool       `json:"captureAvailable"`
+	ProtocolRules    bool       `json:"protocolRules"`
 	PreferredNode    string     `json:"preferredNode"`
 	Enabled          bool       `json:"enabled"`
 	Running          bool       `json:"running"`
@@ -53,17 +62,29 @@ type status struct {
 
 func (s *service) getStatus(diagnostics bool) status {
 	view := status{
+		Backend:          firewallBackend,
 		CaptureAvailable: buildMode == "full",
+		ProtocolRules:    supportsProtocolRules(),
 		Enabled:          buildMode == "full" && s.state.Enabled, Running: s.active != nil,
 		Revision: s.state.Revision, Settings: Settings{Default: "direct", Rules: []Rule{}},
-		Nodes: nodeNames(s.state.Subscription.Nodes), Imported: s.state.Subscription.URL != "",
-		LastError: s.lastError,
+		Nodes: nodeNames(s.state.Subscription.Nodes), Imported: len(s.state.Feeds) > 0 || len(s.state.Subscription.Nodes) > 0,
+		Feeds: []feedView{}, Tests: []testView{}, LastError: s.lastError,
+	}
+	s.state.describeFeeds(&view)
+	if s.state.Draft != nil {
+		view.HasDraft = true
+		if s.state.Active == nil {
+			view.Settings = *s.state.Draft
+		} else {
+			view.Draft = s.state.Draft
+		}
 	}
 	if slices.Contains(view.Nodes, s.state.PreferredNode) {
 		view.PreferredNode = s.state.PreferredNode
 	}
-	if view.Imported {
-		view.Refreshed = &s.state.Subscription.Refreshed
+	if !s.state.Subscription.Refreshed.IsZero() {
+		refreshed := s.state.Subscription.Refreshed
+		view.Refreshed = &refreshed
 	}
 	if s.state.Active != nil {
 		view.Settings = s.state.Active.Settings
@@ -81,7 +102,9 @@ func (s *service) getStatus(diagnostics bool) status {
 		if s.active != nil {
 			pid = s.active.cmd.Process.Pid
 		}
-		if err := checkConflicts(pid); err != nil {
+		// Diagnostics has no unsaved device selection. Do not guess which
+		// scope to reject: preview and apply check the proposed scope.
+		if err := checkConflicts(pid, nil); err != nil {
 			view.Conflict = err.Error()
 		}
 	}
@@ -94,7 +117,7 @@ func (s *service) changeSelection(node string) error {
 			return errors.New("请选择已导入的有效节点")
 		}
 		next := s.state
-		next.PreferredNode = node
+		next.setPreferred(node)
 		next.Revision++
 		if err := s.save(next); err != nil {
 			return s.record("保存出口", err)
@@ -115,7 +138,13 @@ func (s *service) changeSelection(node string) error {
 		return coreRequest(s.coreSocket, http.MethodPut, "/proxies/"+url.PathEscape(group), string(body), nil)
 	}
 	if err := selectNode(node); err != nil {
-		return s.record("切换节点", errors.New("Mihomo 未确认切换"))
+		// The controller may have accepted the PUT before its reply timed out.
+		// Restore the saved selection or restart with the previous snapshot.
+		cause := errors.New("Mihomo 未确认切换")
+		if old.Settings.Selected != "" && selectNode(old.Settings.Selected) == nil {
+			return s.record("切换节点", cause)
+		}
+		return s.record("切换节点 / 回滚", s.recoverRuntime(old, cause))
 	}
 	next := s.state
 	next.Revision++
@@ -123,7 +152,7 @@ func (s *service) changeSelection(node string) error {
 	snapshot.Revision = next.Revision
 	snapshot.Settings.Selected = node
 	next.Active = &snapshot
-	next.PreferredNode = node
+	next.setPreferred(node)
 	next.Previous = old
 	if err := s.save(next); err != nil {
 		if old.Settings.Selected != "" && selectNode(old.Settings.Selected) == nil {
@@ -138,6 +167,9 @@ func (s *service) changeSelection(node string) error {
 func (s *service) handle(method string, in input) (any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.stopping {
+		return nil, errors.New("Sailvia 正在停止")
+	}
 	switch method {
 	case "status":
 		return s.getStatus(false), nil
@@ -155,42 +187,32 @@ func (s *service) handle(method string, in input) (any, error) {
 	if in.Revision != s.state.Revision {
 		return nil, errors.New("配置已更新，请刷新页面后再试")
 	}
+	if s.readOnly {
+		return nil, errors.New("现有配置无法安全读取，已禁止覆盖")
+	}
 	next := s.state
 	next.Revision++
 	switch method {
 	case "inspect", "refresh":
-		raw := in.URL
-		if method == "refresh" {
-			raw = next.Subscription.URL
-		} else {
-			s.pending = nil
-		}
-		sub, err := s.inspectSubscription(raw)
-		if err != nil {
+		return s.loadFeed(method, in)
+	case "editFeed", "removeFeed", "import":
+		return s.manageFeed(method, in)
+	case "saveDraft", "preview", "apply":
+		if err := s.checkDraft(in.Settings); err != nil {
 			return nil, err
 		}
-		if method == "inspect" {
-			return s.stageSubscription(sub)
+		candidate := &Snapshot{Revision: next.Revision, Settings: in.Settings, Nodes: next.Subscription.Nodes, Tests: next.Tests}
+		if method == "saveDraft" {
+			if _, err := s.validate(candidate); err != nil {
+				return nil, s.record("规则校验", err)
+			}
+			next.Draft = &candidate.Settings
+			if err := s.save(next); err != nil {
+				return nil, s.record("保存规则", err)
+			}
+			s.lastError = nil
+			break
 		}
-		next.Subscription = sub
-		if err := s.save(next); err != nil {
-			return nil, s.record("订阅保存", err)
-		}
-		s.pending = nil
-		s.lastError = nil
-	case "import":
-		pending := s.pending
-		if pending == nil || pending.token != in.Token || pending.revision != in.Revision || time.Now().After(pending.expires) {
-			return nil, errors.New("订阅预览已失效，请重新校验")
-		}
-		next.Subscription = pending.subscription
-		if err := s.save(next); err != nil {
-			return nil, s.record("订阅保存", err)
-		}
-		s.pending = nil
-		s.lastError = nil
-	case "preview", "apply":
-		candidate := &Snapshot{Revision: next.Revision, Settings: in.Settings, Nodes: next.Subscription.Nodes}
 		if method == "preview" {
 			var err error
 			if buildMode == "full" {
@@ -206,6 +228,7 @@ func (s *service) handle(method string, in input) (any, error) {
 			return map[string]any{"current": s.getStatus(false), "proposed": in.Settings, "revision": next.Revision}, nil
 		}
 		next.Previous, next.Active, next.Enabled = next.Active, candidate, true
+		next.Draft = nil
 		next.PreferredNode = candidate.Settings.Selected
 		if err := s.apply(next); err != nil {
 			return nil, err
@@ -220,6 +243,7 @@ func (s *service) handle(method string, in input) (any, error) {
 			return nil, errors.New("没有上一份已应用的配置")
 		}
 		next.Active, next.Previous = next.Previous, next.Active
+		next.Draft = nil
 		next.PreferredNode = next.Active.Settings.Selected
 		if !next.Enabled {
 			if err := s.save(next); err != nil {
@@ -248,6 +272,7 @@ type coreConnection struct {
 		DestinationIP   string
 		DestinationPort string
 		Host            string
+		SniffProtocol   string
 	}
 	Rule        string
 	RulePayload string
@@ -258,21 +283,24 @@ type coreConnection struct {
 }
 
 type connection struct {
-	ID          string     `json:"id"`
-	SourceIP    string     `json:"sourceIp"`
-	SourcePort  string     `json:"sourcePort"`
-	TargetHost  string     `json:"targetHost"`
-	TargetIP    string     `json:"targetIp"`
-	TargetPort  string     `json:"targetPort"`
-	Protocol    string     `json:"protocol"`
-	RuleType    string     `json:"ruleType"`
-	RuleValue   string     `json:"ruleValue"`
-	PolicyGroup string     `json:"policyGroup"`
-	Exit        string     `json:"exit"`
-	ExitKind    string     `json:"exitKind"`
-	Start       *time.Time `json:"start"`
-	Upload      *uint64    `json:"upload"`
-	Download    *uint64    `json:"download"`
+	ID                  string     `json:"id"`
+	SourceIP            string     `json:"sourceIp"`
+	SourcePort          string     `json:"sourcePort"`
+	RouterLocal         bool       `json:"routerLocal,omitempty"`
+	TargetHost          string     `json:"targetHost"`
+	TargetIP            string     `json:"targetIp"`
+	TargetPort          string     `json:"targetPort"`
+	Protocol            string     `json:"protocol"`
+	ApplicationProtocol string     `json:"applicationProtocol,omitempty"`
+	RuleType            string     `json:"ruleType"`
+	RuleValue           string     `json:"ruleValue"`
+	PolicyGroup         string     `json:"policyGroup"`
+	FixedExit           bool       `json:"fixedExit,omitempty"`
+	Exit                string     `json:"exit"`
+	ExitKind            string     `json:"exitKind"`
+	Start               *time.Time `json:"start"`
+	Upload              *uint64    `json:"upload"`
+	Download            *uint64    `json:"download"`
 }
 
 func normalizedIP(raw string) string {
@@ -283,6 +311,10 @@ func normalizedIP(raw string) string {
 }
 
 func explain(row coreConnection, device string, knownNodes []string) (connection, bool) {
+	return explainWithTests(row, device, knownNodes, nil)
+}
+
+func explainWithTests(row coreConnection, device string, knownNodes []string, groups map[string]string) (connection, bool) {
 	m := row.Metadata
 	if row.ID == "" || !strings.EqualFold(m.Type, "tproxy") {
 		return connection{}, false
@@ -296,14 +328,25 @@ func explain(row coreConnection, device string, knownNodes []string) (connection
 		TargetIP: normalizedIP(m.DestinationIP), TargetPort: m.DestinationPort,
 		Protocol: strings.ToUpper(m.Network), RuleType: row.Rule, RuleValue: row.RulePayload,
 		ExitKind: "unknown", Start: row.Start, Upload: row.Upload, Download: row.Download}
-	if slices.Contains(row.Chains, group) {
-		c.PolicyGroup = group
+	switch m.SniffProtocol {
+	case "http1", "http2":
+		c.ApplicationProtocol = "HTTP"
+	case "tls", "quic":
+		c.ApplicationProtocol = strings.ToUpper(m.SniffProtocol)
+	}
+	for _, name := range row.Chains {
+		if name == group {
+			c.PolicyGroup = group
+		} else if label := groups[name]; label != "" {
+			c.PolicyGroup = label
+		}
 	}
 	if len(row.Chains) == 1 && row.Chains[0] == "DIRECT" {
 		c.ExitKind, c.Exit = "direct", "DIRECT"
 	} else if len(row.Chains) > 0 && slices.Contains(knownNodes, row.Chains[0]) {
 		// Mihomo records the outbound adapter first and appends its selector.
 		c.ExitKind, c.Exit = "proxy", row.Chains[0]
+		c.FixedExit = len(row.Chains) == 1
 	}
 	return c, true
 }
@@ -317,9 +360,33 @@ func (s *service) connections() (any, error) {
 	if err := coreRequest(s.coreSocket, http.MethodGet, "/connections", "", &snapshot); err != nil {
 		return nil, errors.New("暂时无法读取 Mihomo 实时连接")
 	}
-	names := nodeNames(s.state.Active.Nodes)
+	active := s.state.Active
+	names := nodeNames(active.Nodes)
+	groups := map[string]string{}
+	for _, test := range active.Tests {
+		id := speedID(test)
+		if active.usesSpeed(id) {
+			groups[speedPrefix+id] = displayName(test.Name, "测速组")
+		}
+	}
+	local := map[string]bool{}
+	if active.Settings.Router {
+		addrs, _ := net.InterfaceAddrs()
+		for _, a := range addrs {
+			if ip, err := netip.ParsePrefix(a.String()); err == nil && ip.Addr().Is4() {
+				local[ip.Addr().String()] = true
+			}
+		}
+	}
 	for _, row := range snapshot.Connections {
-		if normalized, ok := explain(row, s.state.Active.Settings.Device, names); ok {
+		source := normalizedIP(row.Metadata.SourceIP)
+		router := local[source]
+		device := active.Settings.Device
+		if router {
+			device = source
+		}
+		if normalized, ok := explainWithTests(row, device, names, groups); ok {
+			normalized.RouterLocal = router
 			rows = append(rows, normalized)
 		}
 	}
@@ -355,7 +422,7 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<10))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&request); err != nil && err != io.EOF {
+	if err := decoder.Decode(&request); (err != nil && err != io.EOF) || (err == nil && decoder.Decode(new(any)) != io.EOF) {
 		_ = json.NewEncoder(w).Encode(result{Error: "请求格式无效"})
 		return
 	}
@@ -378,19 +445,38 @@ func (s *service) supervise(ctx context.Context) {
 		}
 		s.mu.Lock()
 		if s.active != nil {
+			var reason error
 			select {
 			case <-s.active.done:
+				reason = errors.New("Mihomo 已退出")
+			default:
+				router := s.state.Active != nil && s.state.Active.Settings.Router
+				if firewallBackend == "fw3" || router {
+					var fingerprint [32]byte
+					var err error
+					if firewallBackend == "fw3" {
+						fingerprint, err = legacyFingerprint(router)
+					} else {
+						fingerprint, err = nftFingerprint()
+					}
+					if err != nil {
+						reason = err
+					} else if fingerprint != s.active.legacyRules {
+						reason = errors.New("接管或端口保护规则已变更")
+					}
+				}
+			}
+			if reason != nil {
 				next := s.state
 				next.Enabled = false
 				next.Revision++
 				stopErr := s.stopRuntime()
 				saveErr := s.save(next)
 				if stopErr != nil || saveErr != nil {
-					s.record("运行监控", errors.New("Mihomo 已退出，清理接管或保存状态失败"))
+					s.record("运行监控", fmt.Errorf("%w，清理接管或保存状态失败", reason))
 				} else {
-					s.record("运行监控", errors.New("Mihomo 已退出，已停止接管"))
+					s.record("运行监控", fmt.Errorf("%w，已停止接管", reason))
 				}
-			default:
 			}
 		}
 		s.mu.Unlock()
@@ -434,6 +520,7 @@ func serve() error {
 			}
 		}
 	} else {
+		s.readOnly = true
 		s.record("读取配置", errors.New("无法读取现有配置，请检查 Sailvia 状态文件"))
 	}
 	path := filepath.Join(runDir, "service.sock")
@@ -450,9 +537,13 @@ func serve() error {
 	}
 	server := &http.Server{Handler: s, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 48 * time.Second}
 	go s.supervise(ctx)
+	if buildMode == "full" {
+		go s.runSchedule(ctx)
+	}
 	go func() { <-ctx.Done(); _ = server.Close() }()
 	err = server.Serve(listener)
 	s.mu.Lock()
+	s.stopping = true
 	stopErr := s.stopRuntime()
 	s.mu.Unlock()
 	if !errors.Is(err, http.ErrServerClosed) && err != nil {

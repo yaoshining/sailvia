@@ -22,8 +22,18 @@ func TestRPCRequestEnvelope(t *testing.T) {
 		{name: "unknown field", method: "status", body: `{"ubus_rpc_session":"` + session + `","extra":true}`, wantError: invalid},
 		{name: "method with parameters and metadata", method: "select", body: `{"revision":7,"node":"Test HTTP","ubus_rpc_session":"` + session + `"}`, wantNode: "Test HTTP"},
 		{name: "invalid parameter type", method: "select", body: `{"revision":"7","node":"Test HTTP","ubus_rpc_session":"` + session + `"}`, wantError: invalid},
+		{name: "inspect never accepts file paths", method: "inspect", body: `{"revision":7,"path":"/tmp/other"}`, wantError: invalid},
+		{name: "save never accepts raw UCI", method: "saveDraft", body: `{"revision":7,"config":"config global"}`, wantError: invalid},
 		{name: "unknown nested parameter", method: "preview", body: `{"revision":7,"settings":{"unexpected":true},"ubus_rpc_session":"` + session + `"}`, wantError: invalid},
 	}
+	t.Run("shutdown blocks queued writes", func(t *testing.T) {
+		s := service{stopping: true, statePath: filepath.Join(t.TempDir(), "state.json")}
+		for _, operation := range []string{"apply", "rollback", "saveDraft", "select", "import", "refresh", "editFeed", "removeFeed"} {
+			if _, err := s.handle(operation, input{}); err == nil || err.Error() != "Sailvia 正在停止" {
+				t.Fatalf("shutdown did not stop %s before dispatch", operation)
+			}
+		}
+	})
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			s := service{

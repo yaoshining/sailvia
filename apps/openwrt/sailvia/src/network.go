@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,18 +14,26 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const (
-	ownTable   = "sailvia_mvp"
-	signature  = "sailvia-owned-v1"
-	mark       = "0x40000000"
-	routeTable = "17891"
+	ownTable    = "sailvia_mvp"
+	signature   = "sailvia-owned-v1"
+	mark        = "0x40000000"
+	bypassMark  = "0x20000000"
+	bypassValue = 0x20000000
+	routeTable  = "17891"
 )
 
+// Set by the E20C trial build only. Never guess the backend on a live router.
+var firewallBackend = "fw4"
+
 type scope struct {
+	ports   PortScope
+	router  bool
 	device  string
 	iface   string
 	subnets []string
@@ -142,14 +151,14 @@ var knownProxy = regexp.MustCompile("(?i)(passwall|openclash|mihomo|clash|mosdns
 var transparent = regexp.MustCompile("(?i)\"(tproxy|redirect)\"|\"transparent\"")
 var legacyProxy = regexp.MustCompile("(?i)-j (tproxy|redirect)|passwall|openclash")
 
-func checkConflicts(ownCorePID int) error {
+func checkNFT() (bool, error) {
 	rows, err := nftRules()
 	if err != nil {
-		return err
+		return false, err
 	}
 	found, owned := ownNFT(rows)
 	if found && !owned {
-		return errors.New("Sailvia 防火墙表名称已被占用")
+		return false, errors.New("Sailvia 防火墙表名称已被占用")
 	}
 	fw4 := false
 	for _, row := range rows {
@@ -162,37 +171,51 @@ func checkConflicts(ownCorePID int) error {
 				fw4 = true
 			}
 			if kind == "flowtable" && loc.Family == "inet" && loc.Table == "fw4" {
-				return errors.New("检测到防火墙流量卸载，请先停用流量卸载")
+				return false, errors.New("检测到防火墙流量卸载，请先停用流量卸载")
 			}
 			if owned && loc.Family == "inet" && (loc.Table == ownTable || (kind == "table" && loc.Name == ownTable)) {
 				continue
 			}
-			if knownProxy.Match(raw) || bytes.Contains(raw, []byte("1073741824")) || (kind == "rule" && transparent.Match(raw)) {
-				return errors.New("检测到其他透明代理或 DNS 重定向规则")
+			if knownProxy.Match(raw) || (bytes.Contains(raw, []byte("1073741824")) || bytes.Contains(raw, []byte("536870912"))) || (kind == "rule" && transparent.Match(raw)) {
+				return false, errors.New("检测到其他透明代理或 DNS 重定向规则")
 			}
 		}
 	}
 	if !fw4 {
-		return errors.New("未检测到 OpenWrt firewall4，接管需要 fw4")
-	}
-	entries, err := filepath.Glob("/proc/[0-9]*/comm")
-	if err != nil || len(entries) == 0 {
-		return errors.New("无法检查运行中的代理进程")
-	}
-	for _, path := range entries {
-		if path == fmt.Sprintf("/proc/%d/comm", ownCorePID) {
-			continue
-		}
-		name, err := os.ReadFile(path)
-		if err == nil && knownProxy.Match(bytes.TrimSpace(name)) {
-			return errors.New("检测到运行中的其他代理核心或 DNS 服务")
-		}
+		return false, errors.New("未检测到 OpenWrt firewall4，接管需要 fw4")
 	}
 	for _, tool := range []string{"iptables-save", "ip6tables-save"} {
 		if _, err := exec.LookPath(tool); err == nil {
 			dump, err := command("", tool)
 			if err != nil || legacyProxy.Match(dump) {
-				return errors.New("检测到旧版防火墙冲突或无法检查其规则")
+				return false, errors.New("检测到旧版防火墙冲突或无法检查其规则")
+			}
+		}
+	}
+	return owned, nil
+}
+
+func checkConflicts(ownCorePID int, lan *scope) error {
+	check := checkNFT
+	if firewallBackend == "fw3" {
+		check = func() (bool, error) { return checkLegacy(lan) }
+	}
+	owned, err := check()
+	if err != nil {
+		return err
+	}
+	if firewallBackend != "fw3" {
+		entries, err := filepath.Glob("/proc/[0-9]*/comm")
+		if err != nil || len(entries) == 0 {
+			return errors.New("无法检查运行中的代理进程")
+		}
+		for _, path := range entries {
+			if path == fmt.Sprintf("/proc/%d/comm", ownCorePID) {
+				continue
+			}
+			name, err := os.ReadFile(path)
+			if err == nil && knownProxy.Match(bytes.TrimSpace(name)) {
+				return errors.New("检测到运行中的其他代理核心或 DNS 服务")
 			}
 		}
 	}
@@ -200,20 +223,12 @@ func checkConflicts(ownCorePID int) error {
 	if err != nil {
 		return errors.New("无法检查 IPv4 策略路由")
 	}
-	for _, line := range strings.Split(strings.TrimSpace(string(rules)), "\n") {
-		parts := strings.Fields(line)
-		switch {
-		case len(parts) == 5 && parts[1] == "from" && parts[2] == "all" && parts[3] == "lookup" &&
-			slices.Contains([]string{"0:", "32766:", "32767:"}, parts[0]) && slices.Contains([]string{"local", "main", "default"}, parts[4]):
-		case owned && len(parts) == 7 && parts[0] == routeTable+":" && parts[3] == "fwmark" && parts[4] == mark+"/"+mark && parts[5] == "lookup" && parts[6] == routeTable:
-		default:
-			return errors.New("检测到其他 IPv4 策略路由，请先检查路由冲突")
+	if !owned {
+		if err := checkRouteTableFree(); err != nil {
+			return err
 		}
 	}
-	if !owned {
-		return checkRouteTableFree()
-	}
-	return nil
+	return checkPolicyRules(string(rules), owned, firewallBackend == "fw3", lan)
 }
 
 func guardRules() string {
@@ -224,20 +239,130 @@ func guardRules() string {
 		ownTable, signature, ownTable, ownTable, mark, mark, ownTable)
 }
 
+// Prefer a dedicated fw3 priority after the kernel's local rule, and before
+// normal multi-WAN routing. Only packets carrying our reserved bit match it.
+func capturePriority() string {
+	if firewallBackend == "fw3" {
+		return "100"
+	}
+	return routeTable
+}
+
+func checkPolicyRules(rules string, owned, legacy bool, lan *scope) error {
+	pref := routeTable
+	if legacy {
+		pref = "100"
+	}
+	capturePref, _ := strconv.Atoi(pref)
+	ownRules := 0
+	stock := map[string]string{"0:": "local", "32766:": "main", "32767:": "default"}
+	for _, line := range strings.Split(strings.TrimSpace(rules), "\n") {
+		parts := strings.Fields(line)
+		if len(parts) == 5 && parts[1] == "from" && parts[2] == "all" && parts[3] == "lookup" && stock[parts[0]] == parts[4] {
+			continue
+		}
+		if owned && len(parts) == 7 && parts[0] == pref+":" && parts[1] == "from" && parts[2] == "all" && parts[3] == "fwmark" && parts[4] == mark+"/"+mark && parts[5] == "lookup" && parts[6] == routeTable {
+			ownRules++
+			if ownRules == 1 {
+				continue
+			}
+		}
+		if !legacy || len(parts) == 0 {
+			return errors.New("检测到其他 IPv4 策略路由，请先检查路由冲突")
+		}
+		prio, err := strconv.Atoi(strings.TrimSuffix(parts[0], ":"))
+		if err != nil || prio < 0 {
+			return errors.New("无法确认 IPv4 策略路由优先级")
+		}
+		if prio == capturePref {
+			return fmt.Errorf("IPv4 策略路由优先级 %d 已被占用", prio)
+		}
+		var ingress string
+		// Do not ignore selectors under a negated rule. Unknown early rules
+		// are rejected below, regardless of their routing action.
+		negated := slices.Contains(parts[1:], "not")
+		for i := 1; i+1 < len(parts); i++ {
+			switch parts[i] {
+			case "lookup", "table":
+				if parts[i+1] == routeTable {
+					return fmt.Errorf("IPv4 策略路由优先级 %d 引用了 Sailvia 路由表", prio)
+				}
+			case "iif":
+				ingress = parts[i+1]
+			case "fwmark":
+				value, maskText, masked := strings.Cut(parts[i+1], "/")
+				val, err := strconv.ParseUint(value, 0, 32)
+				mask := uint64(0xffffffff)
+				if masked && err == nil {
+					mask, err = strconv.ParseUint(maskText, 0, 32)
+				}
+				if err != nil {
+					return fmt.Errorf("无法确认 IPv4 策略路由优先级 %d 的标记", prio)
+				}
+				if val&mask&0x60000000 != 0 {
+					return fmt.Errorf("IPv4 策略路由优先级 %d 使用了 Sailvia 保留标记", prio)
+				}
+			}
+		}
+		if prio < capturePref && lan != nil && (negated || ingress == "" || ingress == lan.iface || (lan.router && ingress == "lo")) {
+			return fmt.Errorf("IPv4 策略路由优先级 %d 可能先于 Sailvia 处理所选流量", prio)
+		}
+	}
+	return nil
+}
+
+const excludedIPv4 = "0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 224.0.0.0/4 240.0.0.0/4"
+
+func (s scope) excludes() []string {
+	return append(slices.Clone(s.subnets), strings.Fields(excludedIPv4)...)
+}
+
 func captureRules(s scope) string {
-	return fmt.Sprintf(`add chain inet %[1]s divert { type filter hook prerouting priority -151; policy accept; }
+	var limits string
+	if s.ports.TCP != "" {
+		limits += "add rule inet " + ownTable + " divert tcp dport != { " + s.ports.TCP + " } return\n"
+	}
+	if s.ports.UDPBypass != "" {
+		limits += "add rule inet " + ownTable + " divert udp dport { " + s.ports.UDPBypass + " } return\n"
+	}
+	var localDelivery string
+	if s.router {
+		localDelivery = fmt.Sprintf("add rule inet %s divert iifname \"lo\" meta mark & %s == %s meta l4proto { tcp, udp } tproxy ip to :17891 accept\n", ownTable, mark, mark)
+	}
+	rules := fmt.Sprintf(`add chain inet %[1]s divert { type filter hook prerouting priority -151; policy accept; }
 add chain inet %[1]s dns { type nat hook prerouting priority -101; policy accept; }
 add rule inet %[1]s divert meta nfproto != ipv4 return
-add rule inet %[1]s divert iifname != "%[2]s" return
+%[7]sadd rule inet %[1]s divert iifname != "%[2]s" return
 add rule inet %[1]s divert ip saddr != %[3]s return
 add rule inet %[1]s divert meta l4proto != { tcp, udp } return
 add rule inet %[1]s divert th dport 53 return
 add rule inet %[1]s divert fib daddr type { local, broadcast, multicast } return
-add rule inet %[1]s divert ip daddr { %[5]s, 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } return
+add rule inet %[1]s divert ip daddr { %[5]s } return
 add rule inet %[1]s divert th dport { 17891, 17892 } return
-add rule inet %[1]s divert meta l4proto { tcp, udp } tproxy ip to :17891 meta mark set meta mark | %[4]s accept
+%[6]sadd rule inet %[1]s divert meta l4proto { tcp, udp } tproxy ip to :17891 meta mark set meta mark | %[4]s accept
 add rule inet %[1]s dns iifname "%[2]s" ip saddr %[3]s meta l4proto { tcp, udp } th dport 53 ct mark set ct mark | %[4]s redirect to :17892
-`, ownTable, s.iface, s.device, mark, strings.Join(s.subnets, ", "))
+`, ownTable, s.iface, s.device, mark, strings.Join(s.excludes(), ", "), limits, localDelivery)
+	if !s.router {
+		return rules
+	}
+	return rules + fmt.Sprintf(`add chain inet %[1]s output { type route hook output priority -151; policy accept; }
+add rule inet %[1]s output meta nfproto != ipv4 return
+add rule inet %[1]s output meta mark & %[2]s != 0 return
+add rule inet %[1]s output ct direction reply return
+add rule inet %[1]s output meta l4proto != { tcp, udp } return
+add rule inet %[1]s output fib daddr type { local, broadcast, multicast } return
+add rule inet %[1]s output ip daddr { %[3]s } return
+add rule inet %[1]s output th dport { 53, 17891, 17892 } return
+%[4]sadd rule inet %[1]s output meta mark set meta mark | %[5]s
+`, ownTable, bypassMark, strings.Join(s.excludes(), ", "), strings.ReplaceAll(limits, " divert ", " output "), mark)
+}
+
+func nftFingerprint() ([32]byte, error) {
+	output, err := command("", "nft", "-s", "list", "table", "inet", ownTable)
+	if err != nil || !bytes.Contains(output, []byte("hook output")) || !bytes.Contains(output, []byte("tproxy ip")) {
+		return [32]byte{}, errors.New("路由器本机接管规则已丢失")
+	}
+	return sha256.Sum256(output), nil
 }
 
 func nftApply(rules string, check bool) error {
@@ -252,16 +377,44 @@ func nftApply(rules string, check bool) error {
 // Check the table before acquiring the nft ownership marker. Otherwise
 // cleanup after a collision could delete a pre-existing local route.
 func checkRouteTableFree() error {
-	output, err := command("", "ip", "-4", "route", "show", "table", routeTable)
+	// Older iproute2/kernel pairs reject a targeted dump of a table that
+	// has never existed. A successful dump of all tables distinguishes an
+	// unused ID from a command failure without matching localized stderr.
+	output, err := command("", "ip", "-4", "-N", "-j", "route", "show", "table", "all")
 	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && bytes.Contains(exit.Stderr, []byte("FIB table does not exist")) {
-			return nil
-		}
-		return errors.New("无法检查接管路由表")
+		return errors.New("无法检查接管路由表：IPv4 路由读取失败")
 	}
-	if len(bytes.TrimSpace(output)) != 0 {
-		return errors.New("接管路由表已被其他服务使用")
+	return checkRouteDump(output)
+}
+
+func checkRouteDump(output []byte) error {
+	var rows []struct {
+		Destination string          `json:"dst"`
+		Table       json.RawMessage `json:"table"`
+	}
+	invalid := errors.New("无法检查接管路由表：IPv4 路由数据格式不明")
+	if json.Unmarshal(output, &rows) != nil || rows == nil {
+		return invalid
+	}
+	wanted, _ := strconv.ParseUint(routeTable, 10, 32)
+	for _, row := range rows {
+		if row.Destination == "" {
+			return invalid
+		}
+		if len(row.Table) == 0 { // iproute2 omits the implicit main table.
+			continue
+		}
+		table := string(row.Table)
+		if row.Table[0] == '"' && json.Unmarshal(row.Table, &table) != nil {
+			return invalid
+		}
+		id, err := strconv.ParseUint(table, 10, 32)
+		if err != nil || id == 0 {
+			return invalid
+		}
+		if id == wanted {
+			return errors.New("接管路由表已被其他服务使用")
+		}
 	}
 	return nil
 }
@@ -270,7 +423,7 @@ func setupRoutes() error {
 	if _, err := command("", "ip", "-4", "route", "add", "local", "0.0.0.0/0", "dev", "lo", "proto", "186", "table", routeTable); err != nil {
 		return errors.New("无法添加 Sailvia 本地路由")
 	}
-	if _, err := command("", "ip", "-4", "rule", "add", "pref", routeTable, "fwmark", mark+"/"+mark, "lookup", routeTable); err != nil {
+	if _, err := command("", "ip", "-4", "rule", "add", "pref", capturePriority(), "fwmark", mark+"/"+mark, "lookup", routeTable); err != nil {
 		return errors.New("无法添加 Sailvia 策略路由")
 	}
 	return nil
@@ -290,10 +443,18 @@ func cleanupDNS(proto string) error {
 }
 
 func cleanupRoutes() error {
-	if _, err := command("", "ip", "-4", "rule", "del", "pref", routeTable, "fwmark", mark+"/"+mark, "lookup", routeTable); err != nil {
-		left, err := command("", "ip", "-4", "rule", "show", "pref", routeTable, "fwmark", mark+"/"+mark, "lookup", routeTable)
-		if err != nil || len(bytes.TrimSpace(left)) != 0 {
-			return errors.New("无法移除 Sailvia 策略路由")
+	priorities := []string{capturePriority()}
+	if firewallBackend == "fw3" {
+		// Only called after verifying ownership; recover a previous fw3
+		// build's exact tuple if an upgrade was interrupted.
+		priorities = append(priorities, routeTable)
+	}
+	for _, priority := range priorities {
+		if _, err := command("", "ip", "-4", "rule", "del", "pref", priority, "fwmark", mark+"/"+mark, "lookup", routeTable); err != nil {
+			left, err := command("", "ip", "-4", "rule", "show", "pref", priority, "fwmark", mark+"/"+mark, "lookup", routeTable)
+			if err != nil || len(bytes.TrimSpace(left)) != 0 {
+				return errors.New("无法移除 Sailvia 策略路由")
+			}
 		}
 	}
 	if _, err := command("", "ip", "-4", "route", "del", "local", "0.0.0.0/0", "dev", "lo", "proto", "186", "table", routeTable); err != nil {
@@ -304,7 +465,36 @@ func cleanupRoutes() error {
 	return nil
 }
 
+func prepareNetwork(lan scope) error {
+	if err := checkRouteTableFree(); err != nil {
+		return err
+	}
+	if firewallBackend == "fw3" {
+		return prepareLegacy(lan)
+	}
+	if err := nftApply(guardRules()+captureRules(lan), true); err != nil {
+		return errors.New("nftables 接管规则预检失败，请检查内核 TPROXY 支持")
+	}
+	if err := nftApply(guardRules(), false); err != nil {
+		return errors.New("无法保护 Sailvia 的内部监听端口")
+	}
+	return nil
+}
+
+func enableNetwork(lan scope) error {
+	if firewallBackend == "fw3" {
+		return enableLegacy(lan)
+	}
+	if err := nftApply(captureRules(lan), false); err != nil {
+		return errors.New("无法启用 Sailvia 接管规则")
+	}
+	return nil
+}
+
 func cleanupNetwork() error {
+	if firewallBackend == "fw3" {
+		return cleanupLegacy()
+	}
 	rows, err := nftRules()
 	if err != nil {
 		return err
