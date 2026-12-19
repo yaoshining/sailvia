@@ -48,6 +48,7 @@ function scenario(captureAvailable) {
 		nodes: [], imported: false, settings: { device: '', selected: '', default: 'direct', rules: [] }
 	};
 	let conflict = '';
+	let diagnosticsError = '';
 
 	function rpc({ id, method, params }) {
 		if (method === 'list') return { jsonrpc: '2.0', id, result: ['sailvia'] };
@@ -57,7 +58,9 @@ function scenario(captureAvailable) {
 		let response;
 		switch (action) {
 			case 'status': response = result(status); break;
-			case 'diagnostics': response = result({ ...status, conflict }); break;
+			case 'diagnostics':
+				response = diagnosticsError ? { ok: false, error: diagnosticsError } : result({ ...status, conflict });
+				break;
 			case 'connections': response = feed; break;
 			case 'inspect':
 				assert.equal(input.url, 'https://subscription.example.test/feed');
@@ -97,7 +100,12 @@ function scenario(captureAvailable) {
 	return {
 		rpc, calls,
 		setFeed(value) { feed = value; },
-		setConflict(value) { conflict = value; }
+		setConflict(value) { conflict = value; },
+		setDiagnosticsError(value) { diagnosticsError = value; },
+		externalChange(device, value) {
+			status = { ...status, revision: status.revision + 1,
+				settings: { ...status.settings, device, rules: status.settings.rules.map(rule => ({ ...rule, value })) } };
+		}
 	};
 }
 
@@ -114,7 +122,7 @@ async function open(browser, fixture, { viewport, readonly = false } = {}) {
 			const response = Array.isArray(input) ? input.map(fixture.rpc) : fixture.rpc(input);
 			return route.fulfill({ json: response });
 		}
-		const local = pathname.startsWith(resource + '/sailvia/') || pathname === resource + '/view/sailvia/app.js';
+		const local = pathname.startsWith(resource + '/sailvia/') || pathname === resource + '/view/' + spec.action.path + '.js';
 		const root = local ? path.join(packagePath, 'htdocs') : firmware;
 		const file = path.join(root, pathname);
 		try {
@@ -143,20 +151,20 @@ async function importAndSelect(page, fixture) {
 	await go(page, 'subscriptions', '订阅与节点');
 	await heading(page, 'Clash 兼容订阅');
 	assert.equal(await page.getByRole('button', { name: '导入订阅', exact: true })
-		.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(28, 90, 240)');
+		.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(41, 99, 239)');
 	await click(page, '导入订阅');
 	await page.getByLabel('订阅地址').fill('not-https');
-	await click(page, '校验订阅 →');
+	await click(page, '校验订阅');
 	await seen(page, '请输入完整的 HTTPS 订阅地址。');
 	assert(!fixture.calls.some(call => call.action === 'inspect'));
 	await page.getByLabel('订阅地址').fill('https://subscription.example.test/feed');
-	await click(page, '校验订阅 →');
+	await click(page, '校验订阅');
 	await heading(page, '校验结果');
 	assert(!fixture.calls.some(call => call.action === 'import'));
 	await click(page, '确认导入');
 	await page.getByRole('radio', { name: nodeName }).check();
 	await click(page, '保存选择');
-	await seen(page, '已保存');
+	await page.locator('.sv-feedback').filter({ hasText: '已保存' }).waitFor();
 	await click(page, '手动刷新');
 	await seen(page, '刷新失败，保留上次成功导入的节点');
 	assert(await page.getByRole('radio', { name: /Test egress/ }).isChecked());
@@ -164,7 +172,7 @@ async function importAndSelect(page, fixture) {
 
 async function configureRule(page) {
 	await go(page, 'rules', '分流规则');
-	await click(page, '+ 新增规则');
+	await click(page, '新增规则');
 	await page.getByLabel('匹配值', { exact: true }).fill('example.test');
 	await page.getByLabel('规则类型').selectOption('DOMAIN');
 	await page.getByLabel('规则出口').selectOption('proxy');
@@ -178,16 +186,21 @@ async function checkCapture(page, fixture) {
 	await go(page, 'settings', '设置与诊断');
 	await page.getByLabel('测试设备 IPv4').fill('192.0.2.28');
 	await seen(page, '已接管 0 台');
-	fixture.setConflict('测试防火墙冲突');
 	await click(page, '预览并应用');
 	await heading(page, '首次启用与配置应用');
-	await seen(page, '待接管');
+	await seen(page.locator('.sv-dialog'), '待接管');
+	// Simulate a new conflict between preflight and the atomic apply.
+	fixture.setConflict('测试防火墙冲突');
 	await click(page, '确认启用');
-	await page.locator('.sv-feedback').getByText('测试防火墙冲突').waitFor();
+	await page.locator('.sv-feedback').filter({ hasText: '测试防火墙冲突' }).waitFor();
+	await click(page, '关闭');
 	await seen(page, '已接管 0 台');
 	fixture.setConflict('');
+	await page.getByRole('button', { name: '预览并应用', disabled: false }).waitFor();
 	await click(page, '预览并应用');
 	await click(page, '确认启用');
+	await seen(page, '应用成功');
+	await click(page, '关闭');
 	await seen(page, '已接管 1 台');
 	assert.equal(fixture.calls.filter(call => call.action === 'apply').length, 2);
 }
@@ -207,8 +220,12 @@ async function checkConnections(page, fixture) {
 		}))
 	] }));
 	await go(page, 'overview', '概览');
-	await seen(page, '查看全部连接 →');
-	await page.getByRole('link', { name: '查看全部连接 →' }).click();
+	await seen(page, '查看全部连接');
+	await page.locator('.sv-live .sv-path').waitFor();
+	assert.equal(await page.locator('.sv-line:visible').count(), 3);
+	assert(await page.locator('.sv-line').first().evaluate(el =>
+		el.offsetWidth > el.offsetHeight && getComputedStyle(el, '::after').display !== 'none'));
+	await page.getByRole('link', { name: '查看全部连接' }).click();
 	await page.getByRole('button', { name: /^example\.test:443/ }).waitFor();
 	assert.equal(await page.getByRole('table').getByText('直连', { exact: true }).count(), 1);
 	const darkColor = await page.locator('.sv-app').evaluate(el => {
@@ -237,6 +254,10 @@ async function checkConnections(page, fixture) {
 	assert((await detail.getByText('未知', { exact: true }).count()) >= 2);
 	assert(await page.locator('.sv-app').evaluate(el => el.scrollWidth <= el.clientWidth));
 	await seen(detail, '1 / 3');
+	assert.equal(await detail.locator('.sv-path li').count(), 4);
+	assert.equal(await detail.locator('.sv-line:visible').count(), 3);
+	assert(await detail.locator('.sv-line:visible').first().evaluate(el =>
+		el.offsetHeight > el.offsetWidth && getComputedStyle(el, '::after').display !== 'none'));
 	assert(await detail.getByRole('button', { name: '上一条' }).isDisabled());
 	await click(detail, '下一条');
 	await seen(detail, 'second-example.test:443');
@@ -257,13 +278,39 @@ async function checkConnections(page, fixture) {
 	await click(page, '暂停刷新');
 	await seen(page, '连接数据已过期');
 	assert.equal(await page.getByRole('button', { name: /^example\.test:443/ }).count(), 0);
-	await page.getByText(/上次更新于/).waitFor();
+	await page.locator('.sv-connection-foot').getByText(/上次更新于/).waitFor();
 	fixture.setFeed(result({ available: true, connections: [] }));
 	await click(page, '恢复刷新');
 	await seen(page, '暂无活动连接');
 	fixture.setFeed({ ok: false, error: 'Mihomo 请求失败' });
 	await seen(page, '核心暂不可用');
 	assert.equal(await page.getByText('暂无活动连接', { exact: true }).count(), 0);
+}
+
+async function checkPolling(page, fixture) {
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await go(page, 'settings', '设置与诊断');
+	fixture.setDiagnosticsError('无法读取状态');
+	await seen(page, '暂时无法读取诊断');
+	assert.equal(await page.locator('.sv-health').innerText(), '状态未知');
+	assert.equal(await page.getByText('已接管 1 台', { exact: true }).count(), 0);
+	fixture.setDiagnosticsError('');
+	fixture.externalChange('192.0.2.31', 'new.example.test');
+	await page.waitForFunction(() => document.querySelector('[aria-label="测试设备 IPv4"]')?.value === '192.0.2.31');
+	assert.equal(await page.getByLabel('测试设备 IPv4').inputValue(), '192.0.2.31');
+
+	await go(page, 'rules', '分流规则');
+	await click(page, 'new.example.test');
+	await page.getByLabel('匹配值', { exact: true }).fill('draft.example.test');
+	fixture.externalChange('192.0.2.31', 'external.example.test');
+	await page.locator('.sv-feedback').filter({ hasText: /配置已在其他页面更新/ }).waitFor();
+	const previews = fixture.calls.filter(c => c.action === 'preview').length;
+	await click(page, '校验配置');
+	await page.locator('.sv-feedback').filter({ hasText: /旧草稿/ }).waitFor();
+	assert.equal(fixture.calls.filter(c => c.action === 'preview').length, previews);
+	assert.equal(await page.getByLabel('匹配值', { exact: true }).inputValue(), 'draft.example.test');
+	await click(page, '放弃更改');
+	await page.getByRole('button', { name: 'external.example.test', exact: true }).waitFor();
 }
 
 async function main() {
@@ -277,6 +324,7 @@ async function main() {
 		await configureRule(page);
 		await checkCapture(page, full);
 		await checkConnections(page, full);
+		await checkPolling(page, full);
 		assert.deepEqual(errors, []);
 		await page.close();
 

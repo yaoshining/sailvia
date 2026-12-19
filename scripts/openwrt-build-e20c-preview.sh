@@ -9,7 +9,9 @@ out=$(cd "$2" && pwd)
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 
+# The UI can be upgraded independently of the locked E20C service.
 version='0.1.0~preview1-2'
+ui_version='0.1.0~preview1-3'
 arch=aarch64_cortex-a53
 mihomo=mihomo-linux-arm64-v1.19.29.gz
 builder=70c58da3670c1f3f983cacd2bda3c4335bb56173
@@ -60,7 +62,7 @@ Description: Sailvia visual preview for iStoreOS 22.03 on E20C. Traffic capture 
 CONTROL
 cat > "$ui/CONTROL/control" <<CONTROL
 Package: luci-app-sailvia
-Version: $version
+Version: $ui_version
 Architecture: all
 Section: luci
 Priority: optional
@@ -101,13 +103,14 @@ for package in "$backend" "$ui"; do
 done
 (
 	cd "$out"
-	sha256sum "sailvia_${version}_$arch.ipk" "luci-app-sailvia_${version}_all.ipk" > SHA256SUMS
+	sha256sum "sailvia_${version}_$arch.ipk" "luci-app-sailvia_${ui_version}_all.ipk" > SHA256SUMS
 	sha256sum -c SHA256SUMS
 )
 cat > "$out/BUILD.txt" <<BUILD
 Radxa E20C (rockchip/rk35xx), iStoreOS 22.03.7-2025051615
 opkg: $arch and all
-Package version: $version
+Service version: $version
+LuCI version: $ui_version
 Visual preview. Traffic capture is locked in the service binary.
 Firmware reference: https://fw.koolcenter.com/iStoreOS-22.03/e20c/version.latest
 Package tool: https://github.com/istoreos/istoreos/blob/$builder/scripts/ipkg-build

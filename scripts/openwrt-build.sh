@@ -63,9 +63,13 @@ for pkg in sailvia luci-app-sailvia; do
 done
 
 for pkg in sailvia luci-app-sailvia; do
+	# The LuCI package can ship independently of the service.
+	pkg_version=$(awk -F ':=' '/^PKG_VERSION:=/ { print $2 }' "package/$pkg/Makefile")
+	release=$(awk -F ':=' '/^PKG_RELEASE:=/ { print $2 }' "package/$pkg/Makefile")
+	[[ -n "$pkg_version" && -n "$release" ]] || { echo "Missing version for $pkg" >&2; exit 1; }
 	case "$format" in
-		ipk) pattern="${pkg}_0.1.0-r1_*.$format" ;;
-		apk) pattern="${pkg}-0.1.0-r1.$format" ;;
+		ipk) pattern="${pkg}_${pkg_version}-r${release}_*.$format" ;;
+		apk) pattern="${pkg}-${pkg_version}-r${release}.$format" ;;
 	esac
 	mapfile -t matches < <(find bin/packages -type f -name "$pattern")
 	[[ ${#matches[@]} == 1 ]] || { printf 'Expected one %s, got %d\n' "$pattern" "${#matches[@]}"; exit 1; }

@@ -32,7 +32,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential e2fsprogs gawk gettext libncurses-dev libssl-dev rsync zstd
       - name: Check LuCI JavaScript
-        run: node --check apps/openwrt/luci-app-sailvia/htdocs/luci-static/resources/view/sailvia/app.js
+        working-directory: apps/openwrt/luci-app-sailvia/htdocs/luci-static/resources
+        run: |
+          for file in view/sailvia/*.js sailvia/*.js; do node --check "$file"; done
       - name: Build both packages with the matching SDK
         run: scripts/openwrt-build.sh "${{ matrix.format }}" "$RUNNER_TEMP/sdk" "$RUNNER_TEMP/packages"
       - name: Test backend with the pinned Mihomo core

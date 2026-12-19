@@ -2,7 +2,7 @@
   "admin/services/sailvia": {
     "title": "Sailvia 帆路",
     "order": 75,
-    "action": { "type": "view", "path": "sailvia/app" },
+    "action": { "type": "view", "path": "sailvia/workspace" },
     "depends": { "acl": ["luci-app-sailvia"] }
   }
 }

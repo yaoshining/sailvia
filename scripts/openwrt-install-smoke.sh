@@ -54,7 +54,10 @@ install_packages() {
 	test -x /usr/libexec/rpcd/sailvia
 	test -f /usr/share/rpcd/acl.d/luci-app-sailvia.json
 	test -f /usr/share/luci/menu.d/luci-app-sailvia.json
-	test -f /www/luci-static/resources/view/sailvia/app.js
+	test -f /www/luci-static/resources/view/sailvia/workspace.js
+	for asset in widgets.js overview.js subscriptions.js rules.js connections.js settings.js icons.svg day.svg night.svg; do
+		test -s "/www/luci-static/resources/sailvia/$asset"
+	done
 	/usr/libexec/sailvia/mihomo -v | grep 'v1.19.29'
 	test ! -e /etc/sailvia/state.json
 	echo 'PASS: both packages installed by the native package manager'
@@ -111,7 +114,7 @@ runtime() {
 		test ! -e /etc/sailvia/state.json
 		test -f /www/luci-static/resources/luci.js
 		grep -q 'hasViewPermission' /www/luci-static/resources/luci.js
-		grep -q 'sailvia/app' /usr/share/luci/menu.d/luci-app-sailvia.json
+		grep -q 'sailvia/workspace' /usr/share/luci/menu.d/luci-app-sailvia.json
 		echo 'PASS: E20C preview rejects apply through native rpcd, creates no active state and starts no core'
 	fi
 	guest='{"ubus_rpc_session":"00000000000000000000000000000000","scope":"ubus","object":"sailvia","function":"apply"}'
@@ -138,7 +141,7 @@ remove_packages() {
 	test ! -e "$service"
 	test ! -e /etc/init.d/sailvia
 	test ! -e /usr/libexec/rpcd/sailvia
-	test ! -e /www/luci-static/resources/view/sailvia/app.js
+	test ! -e /www/luci-static/resources/view/sailvia/workspace.js
 	test ! -e /usr/share/rpcd/acl.d/luci-app-sailvia.json
 	if [ "$preview" = 1 ]; then
 		network_config_snapshot > /tmp/sailvia-network-config-after

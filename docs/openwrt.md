@@ -22,9 +22,11 @@ scripts/openwrt-build.sh apk /tmp/sailvia-sdk-apk /tmp/sailvia-build-apk
 
 启动时显示「界面预览 · 接管锁定」。可浏览五个页面和校验待应用的配置。编译时锁定接管，后台拒绝启用 RPC，启动和退出均跳过捕获网络设置。该包适用于查看页面，接管验收仍按 [OpenSpec](../openspec/changes/bootstrap-openwrt-mvp/verification.md) 执行。
 
+已有 `sailvia 0.1.0~preview1-2` 的 E20C 可单独升级 `luci-app-sailvia_0.1.0~preview1-3_all.ipk`。在「系统 → 软件包 → 上传软件包」核对哈希后安装，重新打开「服务 → Sailvia 帆路」。界面使用新的 LuCI 入口，避免继续加载旧的 `app.js`。首次安装仍需配套的后台包。
+
 ## 试用范围
 
-安装后接管处于停用状态。后台进程可回答 LuCI 状态查询。应用前在「设置与诊断」填写一台 LAN 测试设备的固定 IPv4 地址，并检查预览。局域网及路由器地址保留原有访问路径，选中设备的普通 TCP/UDP 流量可进入 Mihomo，53 端口 DNS 重定向仅限该设备。IPv6、其他设备、路由器自身流量及未被观察到的连接不出现在实时连接里。
+安装后接管处于停用状态。后台进程可回答 LuCI 状态查询。在支持接管的版本上，应用前在「设置与诊断」选择一台 LAN 测试设备或填写固定 IPv4 地址，并核对预览。设备名称来自 LuCI 主机提示，接管范围以源 IPv4 为准。局域网及路由器地址保留原有访问路径，选中设备的普通 TCP/UDP 流量可进入 Mihomo，53 端口 DNS 重定向仅限该设备。IPv6、其他设备、路由器自身流量及未被观察到的连接不出现在实时连接里。
 
 需要 firewall4、nftables TPROXY 和正常的系统 DNS。已知其他透明代理、DNS 重定向、流量卸载或自定义策略路由可能拦截启用。停用会移除 Sailvia 的接管；卸载保留 `/etc/sailvia/` 内的私有配置与手动放置的 Geo 数据，供重装或人工清理。
 
