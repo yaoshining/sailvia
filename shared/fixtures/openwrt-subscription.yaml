@@ -1,0 +1,19 @@
+proxies:
+  - name: Test HTTP
+    type: http
+    server: 203.0.113.30
+    port: 8080
+    username: example
+    password: fixture-only
+    dialer-proxy: must-not-be-inherited
+  - name: Test SOCKS
+    type: socks5
+    server: 198.51.100.40
+    port: 1080
+proxy-groups:
+  - name: Untrusted group
+    type: select
+    proxies: [Test HTTP]
+rules: [MATCH,REJECT]
+external-controller: 0.0.0.0:9090
+tun: {enable: true}

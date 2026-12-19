@@ -1,0 +1,16 @@
+#!/bin/sh
+
+case "$1" in
+	list)
+		printf '%s\n' '{"status":{},"diagnostics":{},"connections":{},"inspect":{"revision":0,"url":""},"import":{"revision":0,"token":""},"refresh":{"revision":0},"preview":{"revision":0,"settings":{}},"apply":{"revision":0,"settings":{}},"disable":{"revision":0},"rollback":{"revision":0},"select":{"revision":0,"node":""}}'
+		;;
+	call)
+		case "$2" in
+			status|diagnostics|connections|inspect|import|refresh|preview|apply|disable|rollback|select)
+				exec /usr/libexec/sailvia/sailvia rpc "$2"
+				;;
+		esac
+		exit 1
+		;;
+	*) exit 1 ;;
+esac

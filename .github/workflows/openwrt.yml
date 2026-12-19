@@ -1,0 +1,99 @@
+name: OpenWrt packages
+
+on:
+  pull_request:
+    paths:
+      - apps/openwrt/**
+      - shared/**
+      - scripts/openwrt-*.sh
+      - .github/workflows/openwrt.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  openwrt:
+    name: OpenWrt x86/64 (${{ matrix.format }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        format: [ipk, apk]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12'
+          cache-dependency-path: apps/openwrt/sailvia/src/go.sum
+      - name: Install SDK host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential e2fsprogs gawk gettext libncurses-dev libssl-dev rsync zstd
+      - name: Check LuCI JavaScript
+        working-directory: apps/openwrt/luci-app-sailvia/htdocs/luci-static/resources
+        run: |
+          for file in view/sailvia/*.js sailvia/*.js; do node --check "$file"; done
+      - name: Build both packages with the matching SDK
+        run: scripts/openwrt-build.sh "${{ matrix.format }}" "$RUNNER_TEMP/sdk" "$RUNNER_TEMP/packages"
+      - name: Test backend with the pinned Mihomo core
+        working-directory: apps/openwrt/sailvia/src
+        run: |
+          gzip -dc "$RUNNER_TEMP/sdk/dl/mihomo-linux-amd64-v1-v1.19.29.gz" > "$RUNNER_TEMP/mihomo"
+          chmod +x "$RUNNER_TEMP/mihomo"
+          TEST_MIHOMO="$RUNNER_TEMP/mihomo" go test -race -v ./...
+      - name: Install and remove in an isolated OpenWrt root
+        run: |
+          root="$RUNNER_TEMP/openwrt-root"
+          sudo scripts/openwrt-rootfs.sh "${{ matrix.format }}" "$root"
+          sudo tar -C "$root" -cf - . | docker import - sailvia-openwrt:smoke
+          docker run --rm --cap-add NET_ADMIN \
+            --mount "type=bind,src=$RUNNER_TEMP/packages,dst=/sailvia-test,readonly" \
+            --mount "type=bind,src=$PWD/scripts/openwrt-install-smoke.sh,dst=/smoke.sh,readonly" \
+            sailvia-openwrt:smoke /bin/sh /smoke.sh "${{ matrix.format }}"
+      - name: Upload experimental build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sailvia-openwrt-x86-64-${{ matrix.format }}
+          path: ${{ runner.temp }}/packages/
+          if-no-files-found: error
+
+  e20c-preview:
+    name: iStoreOS 22.03 E20C (ARM64 preview)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12'
+          cache-dependency-path: apps/openwrt/sailvia/src/go.sum
+      - name: Install host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binutils squashfs-tools
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - name: Build both E20C preview IPKs
+        run: scripts/openwrt-build-e20c-preview.sh "$RUNNER_TEMP/e20c-cache" "$RUNNER_TEMP/e20c-packages"
+      - name: Test the preview capture lock and the rpcd envelope
+        working-directory: apps/openwrt/sailvia/src
+        run: go test -race -v -run '^Test(VisualPreviewRejectsCaptureEvenWithSavedState|RPCRequestEnvelope)$' ./...
+      - name: Verify native opkg and rpcd in the official E20C image
+        run: |
+          root="$RUNNER_TEMP/e20c-root"
+          sudo scripts/openwrt-rootfs-e20c.sh "$RUNNER_TEMP/e20c-cache" "$root"
+          sudo tar -C "$root" -cf - . | docker import --platform linux/arm64 - sailvia-e20c:smoke
+          docker run --rm --platform linux/arm64 --network none \
+            --env SAILVIA_E20C_PREVIEW=1 \
+            --mount "type=bind,src=$RUNNER_TEMP/e20c-packages,dst=/sailvia-test,readonly" \
+            --mount "type=bind,src=$PWD/scripts/openwrt-install-smoke.sh,dst=/smoke.sh,readonly" \
+            sailvia-e20c:smoke /bin/sh /smoke.sh ipk
+      - name: Upload E20C visual preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: sailvia-istoreos-22.03-e20c-arm64-visual-preview
+          path: ${{ runner.temp }}/e20c-packages/
+          if-no-files-found: error
