@@ -8,6 +8,8 @@ var tabs = {
 	overview: '概览', subscriptions: '订阅与节点', rules: '分流规则',
 	connections: '实时连接', settings: '设置与诊断'
 };
+var refreshSeconds = 2;
+var maxConnectionAge = 10000;
 var methods = {
 	status: [], diagnostics: [], connections: [], inspect: ['revision', 'url'], import: ['revision', 'token'],
 	refresh: ['revision'], preview: ['revision', 'settings'], apply: ['revision', 'settings'],
@@ -48,18 +50,20 @@ function card(title, children, extra) {
 }
 
 function timestamp(value) {
-	return value ? new Date(value).toLocaleString() : '未知';
+	var date = value && new Date(value);
+	return date && !isNaN(date.getTime()) ? date.toLocaleString() : '未知';
 }
 
 function elapsed(value) {
-	if (!value) return '未知';
-	var seconds = Math.max(0, Math.floor((Date.now() - Date.parse(value)) / 1000));
+	var started = Date.parse(value);
+	if (!Number.isFinite(started)) return '未知';
+	var seconds = Math.max(0, Math.floor((Date.now() - started) / 1000));
 	return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
 		.map(function(part) { return String(part).padStart(2, '0'); }).join(':');
 }
 
 function size(value) {
-	if (value == null) return '未知';
+	if (!Number.isFinite(value) || value < 0) return '未知';
 	var unit = 0;
 	while (value >= 1024 && unit < 3) { value /= 1024; unit++; }
 	return (unit ? value.toFixed(1) : value) + ' ' + ['B', 'KiB', 'MiB', 'GiB'][unit];
@@ -78,7 +82,8 @@ function ruleName(row) {
 }
 
 function exitName(row) {
-	return row.exitKind === 'direct' ? '直连' : row.exit || '未知';
+	if (row.exitKind === 'direct') return '直连';
+	return row.exitKind === 'proxy' && row.exit ? row.exit : '未知';
 }
 
 function groupName(row) {
@@ -86,14 +91,35 @@ function groupName(row) {
 }
 
 function path(row) {
-	return E('ol', { class: 'sv-path' }, [
-		['来源设备', endpoint(row.sourceIp, row.sourcePort)],
-		['命中规则', ruleName(row)],
-		['策略组', groupName(row)],
-		['实际出口', exitName(row)]
+	return E('ol', { class: 'sv-path', 'aria-label': '连接路径' }, [
+		['来源设备', endpoint(row.sourceIp, row.sourcePort), 'device'],
+		['命中规则', ruleName(row), 'rule'],
+		['策略组', groupName(row), 'group'],
+		['实际出口', exitName(row), 'exit']
 	].map(function(part) {
-		return E('li', {}, [E('span', {}, part[0]), E('strong', {}, part[1])]);
+		return E('li', {}, [
+			E('span', { class: 'sv-path-mark sv-path-' + part[2], 'aria-hidden': 'true' }),
+			E('div', {}, [E('span', { class: 'sv-muted' }, part[0]), E('strong', {}, part[1])])
+		]);
 	}));
+}
+
+function tag(text, tone) {
+	return E('span', { class: 'sv-tag' + (tone ? ' sv-tag-' + tone : '') }, text);
+}
+
+function facts(items) {
+	return E('dl', { class: 'sv-facts' }, items.map(function(item) {
+		return E('div', {}, [E('dt', {}, item[0]), E('dd', {}, item[1])]);
+	}));
+}
+
+function emptyState(tone, title, detail, action) {
+	return E('div', { class: 'sv-empty sv-empty-' + tone, role: 'status' }, [
+		E('span', { class: 'sv-state-mark', 'aria-hidden': 'true' }),
+		E('div', {}, [E('strong', {}, title), detail ? E('p', {}, detail) : '']),
+		action || ''
+	]);
 }
 
 var ruleTypes = [
@@ -115,12 +141,12 @@ return view.extend({
 	render: function(data) {
 		var self = this;
 		self.status = data.status;
-		self.rows = [];
+		self.feed = { state: 'loading', rows: [], lastSuccess: null };
 		self.selected = '';
 		self.filters = { source: '', target: '', exit: '' };
 		self.main = E('div');
 		self.banner = E('div', { class: 'sv-feedback', role: 'status', 'aria-live': 'polite' });
-		self.page = E('div', { class: 'sailvia' }, [E('link', { rel: 'stylesheet', href: L.resource('sailvia/style.css') }), self.banner, self.main]);
+		self.page = E('div', { class: 'sailvia sv-app' }, [E('link', { rel: 'stylesheet', href: L.resource('sailvia/style.css') }), self.main]);
 		if (data.error) {
 			self.main.append(card('Sailvia', [E('p', {}, data.error), button('重新加载', function() { window.location.reload(); })]));
 			return self.page;
@@ -128,8 +154,14 @@ return view.extend({
 		self.canWrite = L.hasViewPermission();
 		self.resetDraft();
 		self.draw();
-		window.addEventListener('hashchange', function() { self.selected = ''; self.draw(); self.update(); });
-		poll.add(function() { return self.update(); }, 2);
+		window.addEventListener('hashchange', function() {
+			self.selected = '';
+			if (!self.busy) self.note(self.navigationNotice || '', !!self.navigationNotice);
+			self.navigationNotice = '';
+			self.draw();
+			self.update();
+		});
+		poll.add(function() { return self.update(); }, refreshSeconds);
 		return self.page;
 	},
 
@@ -158,6 +190,7 @@ return view.extend({
 	perform: function(action, args, success, preserveDraft) {
 		var self = this;
 		if (self.busy || !self.canWrite) return Promise.resolve();
+		var operationTab = self.tab();
 		self.busy = true;
 		self.note('正在处理…');
 		return request(action, args).then(function(data) {
@@ -167,44 +200,92 @@ return view.extend({
 				return;
 			}
 			self.status = data;
+			if (action === 'refresh' || action === 'import') self.subscriptionError = '';
 			if (!preserveDraft || !self.dirty) self.resetDraft();
 			else self.draftRevision = data.revision;
 			self.note(success || '');
 			self.draw();
-		}, function(error) { self.note(error.message, true); })
-			.finally(function() { self.busy = false; });
+		}, function(error) {
+			if (action === 'refresh') {
+				self.subscriptionError = error.message;
+				if (self.tab() === 'subscriptions') {
+					self.note('');
+					self.renderSubscriptions();
+					return;
+				}
+			}
+			if (action === 'apply' && self.tab() === operationTab && operationTab === 'settings') {
+				request('diagnostics').then(function(data) {
+					if (self.tab() !== 'settings') return;
+					self.status = data;
+					self.draw();
+				}, function() {});
+			}
+			self.note(error.message, true);
+		}).finally(function() { self.busy = false; });
+	},
+
+	updateHealth: function() {
+		var state = this.status;
+		var label = state.captureAvailable === false ? '界面预览 · 接管锁定' :
+			state.running ? '服务运行中' : state.enabled ? '核心不可用' : '服务已停用';
+		this.health.replaceChildren(
+			E('span', { class: 'sv-health-dot', 'data-state': state.running ? 'running' : state.enabled ? 'warning' : 'idle', 'aria-hidden': 'true' }),
+			label
+		);
+	},
+
+	expireFeed: function(tab) {
+		if (this.feed.state !== 'fresh' || Date.now() - this.feed.lastSuccess < maxConnectionAge) return;
+		this.feed.state = 'stale';
+		this.feed.rows = [];
+		if (tab === 'connections') this.renderConnectionList();
+		else if (tab === 'overview') this.renderOverview();
 	},
 
 	update: function() {
 		var self = this;
-		var current = self.tab();
-		if (self.busy || self.loading || (current === 'connections' && self.paused)) return Promise.resolve();
+		var tab = self.tab();
+		self.expireFeed(tab);
+		if (self.busy || self.loading || (tab === 'connections' && self.paused)) return Promise.resolve();
 		self.loading = true;
-		var action = current === 'connections' || current === 'overview' ? 'connections' : 'status';
-		return Promise.all([request(current === 'settings' ? 'diagnostics' : 'status'),
-			action === 'connections' ? request(action) : Promise.resolve(null)])
-			.then(function(values) {
-				if (current !== self.tab() || self.busy) return;
-				self.status = values[0];
+		var showFeed = (tab === 'connections' || tab === 'overview') && !self.paused;
+		return Promise.allSettled([
+			request(tab === 'settings' ? 'diagnostics' : 'status'),
+			showFeed ? request('connections') : Promise.resolve(null)
+		]).then(function(results) {
+			if (tab !== self.tab() || self.busy) return;
+			var statusResult = results[0];
+			if (statusResult.status === 'fulfilled') {
+				self.status = statusResult.value;
 				if (!self.dirty && self.draftRevision !== self.status.revision) self.resetDraft();
-				if (values[1] && !self.paused) {
-					self.rows = values[1].connections;
-					self.available = values[1].available;
-					self.updated = new Date();
-					self.feedError = '';
+			}
+			if (showFeed && !self.paused) {
+				var connections = results[1];
+				window.clearTimeout(self.feedExpiry);
+				if (connections.status === 'fulfilled' && connections.value && connections.value.available &&
+					Array.isArray(connections.value.connections)) {
+					self.feed = { state: 'fresh', rows: connections.value.connections, lastSuccess: Date.now() };
+					self.feedExpiry = window.setTimeout(function() { self.expireFeed(self.tab()); }, maxConnectionAge);
+				} else {
+					var stopped = connections.status === 'fulfilled' && statusResult.status === 'fulfilled' &&
+						!self.status.running && !self.status.enabled;
+					self.feed.state = stopped ? 'stopped' : 'unavailable';
+					self.feed.rows = [];
 				}
-				if (current === 'overview') self.renderOverview();
-				else if (current === 'connections' && !self.paused) self.renderConnectionList();
-				else if (current === 'settings' && self.diagnostic) self.renderDiagnostic();
-				if (self.health) self.health.textContent = self.status.captureAvailable === false ? '界面预览 · 接管锁定' : (self.status.running ? '● 服务运行中' : '○ 服务已停用');
-			}, function(error) {
-				if (action === 'connections' && current === self.tab()) {
-					self.feedError = error.message;
-					self.rows = [];
-					if (current === 'connections' && !self.paused) self.renderConnectionList();
-					else if (current === 'overview') self.renderOverview();
-				}
-			}).finally(function() { self.loading = false; });
+			}
+			if (tab === 'overview') self.renderOverview();
+			else if (tab === 'connections' && !self.paused) self.renderConnectionList();
+			else if (tab === 'settings') {
+				self.diagnosticLoaded = statusResult.status === 'fulfilled';
+				self.diagnosticError = self.diagnosticLoaded ? '' : statusResult.reason.message;
+				self.renderDiagnostic();
+			}
+			self.updateHealth();
+		}).finally(function() {
+			self.loading = false;
+			if (tab !== self.tab()) self.update();
+		});
 	},
 
 	draw: function() {
@@ -220,12 +301,13 @@ return view.extend({
 			window.location.hash = ev.target.value;
 		}, 'Sailvia 页签');
 		compactNav.className = 'sv-compact-nav';
-		self.health = E('span', { class: 'sv-health' }, self.status.captureAvailable === false ? '界面预览 · 接管锁定' : (self.status.running ? '● 服务运行中' : '○ 服务已停用'));
+		self.health = E('span', { class: 'sv-health', role: 'status' });
+		self.updateHealth();
 		self.content = E('div', { class: 'sv-content' });
 		self.main.replaceChildren(E('div', { class: 'sv-top' }, [
 			E('strong', { class: 'sv-brand' }, [ E('img', { src: L.resource('sailvia/logo.svg'), alt: '' }), 'Sailvia' ]),
 			nav, compactNav, self.health
-		]), self.content);
+		]), self.banner, self.content);
 		switch (current) {
 			case 'overview': self.renderOverview(); break;
 			case 'subscriptions': self.renderSubscriptions(); break;
@@ -235,56 +317,100 @@ return view.extend({
 		}
 	},
 
-	renderOverview: function() {
-		var latest = this.rows[0];
-		var current = this.status;
-		var metric = function(label, value) {
-			return E('div', {}, [E('span', {}, label), E('strong', {}, value)]);
+	feedEmpty: function(filtered) {
+		var self = this;
+		var state = self.feed.state;
+		var retry = function() {
+			self.paused = false;
+			if (self.tab() === 'connections') self.renderConnections();
+			self.update();
 		};
-		var initial = !current.activeRevision;
-		var live = card('实时连接', [
-			this.link('connections', '查看全部连接'),
-			this.feedError ? E('p', {}, this.feedError) : latest && current.running ?
-				E('div', {}, [E('h4', {}, endpoint(latest.targetHost || latest.targetIp, latest.targetPort)), path(latest)]) :
-				E('p', { class: 'sv-empty' }, current.running ? '暂无已接管的活动连接' : '尚未接管设备')
-		], 'sv-live');
+		if (state === 'stale') return emptyState('warning', '连接数据已过期', '等待下一次成功刷新。', button('刷新', retry));
+		if (state === 'unavailable') return emptyState('warning', '核心暂不可用', '无法读取 Mihomo 的实时连接。', button('重试', retry));
+		if (state === 'loading') return emptyState('neutral', '正在读取连接');
+		if (state === 'stopped') return emptyState('neutral', '暂无接管流量', '实时连接仅显示 Mihomo 已观察到的流量。');
+		if (filtered) return emptyState('neutral', '没有符合筛选条件的连接', '', self.tab() === 'connections' ?
+			button('清除筛选', function() { self.clearFilters(); }) : null);
+		return emptyState('neutral', '暂无活动连接', '暂未观察到经过 Sailvia 的活动连接。');
+	},
+
+	feedTime: function() {
+		return this.feed.lastSuccess ? '上次更新于 ' + new Date(this.feed.lastSuccess).toLocaleTimeString() : '尚未收到连接数据';
+	},
+
+	renderOverview: function() {
+		var current = this.status;
+		var active = document.activeElement;
+		var focusedLink = this.content.contains(active) && active.tagName === 'A' ? active : null;
+		function restoreFocus(content) {
+			if (!focusedLink) return;
+			var link = Array.from(content.querySelectorAll('a')).find(function(anchor) {
+				return anchor.hash === focusedLink.hash && anchor.textContent === focusedLink.textContent;
+			});
+			if (link) link.focus({ preventScroll: true });
+		}
+		var latest = this.feed.state === 'fresh' && this.feed.rows[0];
+		var first = !current.activeRevision;
+		var locked = current.captureAvailable === false;
+		var latestView = latest ? E('div', {}, [
+			E('div', { class: 'sv-between sv-preview-target' }, [
+				E('div', { class: 'sv-inline' }, [E('strong', {}, endpoint(latest.targetHost || latest.targetIp, latest.targetPort)),
+					tag(latest.protocol || '未知')]),
+				E('span', { class: 'sv-muted' }, '↓ ' + size(latest.download) + '　↑ ' + size(latest.upload))
+			]),
+			path(latest)
+		]) : this.feedEmpty(false);
+		var live = E('section', { class: 'sv-card' }, [
+			E('div', { class: 'sv-section-head' }, [E('h3', {}, '实时连接'), this.link('connections', '查看全部连接 →')]),
+			latestView,
+			E('p', { class: 'sv-muted sv-footnote' }, this.feedTime())
+		]);
 		var metrics = E('section', { class: 'sv-card sv-metrics', 'aria-label': '运行状态' }, [
-				metric('运行时长', current.running ? elapsed(current.started) : '已停用'),
-				metric('接管设备', current.running ? '1 台' : '0 台'),
-				metric('当前配置', current.activeRevision ? 'v' + current.activeRevision : '待应用'),
-				metric('代理核心', current.version ? 'Mihomo ' + current.version : 'Mihomo')
-			]);
-		if (initial) {
+			facts([
+				['运行时长', current.running ? elapsed(current.started) : '未运行'],
+				['接管设备', current.running ? '1 台' : '0 台'],
+				['当前配置', current.activeRevision ? 'v' + current.activeRevision : '待应用'],
+				['代理核心', current.version ? 'Mihomo ' + current.version : 'Mihomo']
+			])
+		]);
+		if (first) {
+			var steps = [
+				['准备节点', '导入一份 Clash 兼容订阅。', 'subscriptions', current.imported ? '查看订阅' : '导入订阅', current.imported],
+				['选择出口', '为默认代理组保留一个出口。', 'subscriptions', '选择出口', !!(current.preferredNode || current.settings.selected)],
+				['设定规则', '从上到下匹配，首条命中规则生效。', 'rules', '编辑规则', false],
+				[locked ? '预览配置' : '选择测试设备', locked ? '查看设备范围与配置差异。' : '只对一台设备预览并确认接管。', 'settings', '打开设置', false]
+			];
+			var next = steps.findIndex(function(step) { return !step[4]; });
 			this.content.replaceChildren(metrics, E('div', { class: 'sv-two-pane' }, [
-				card('先用一台设备验证分流', [
-					E('ol', { class: 'sv-steps' }, [
-						['导入订阅', '从 Clash 兼容订阅导入节点', 'subscriptions'],
-						['选择出口', '为默认代理组选择一个节点', 'subscriptions'],
-						['配置分流规则', '设置匹配顺序和默认策略', 'rules'],
-						['选择测试设备', '预览、确认并启用单设备接管', 'settings']
-					].map(function(step, index) {
-						return E('li', {}, [E('span', { class: 'sv-badge' }, String(index + 1)),
+				card(locked ? '先查看首版工作流程' : '先用一台设备验证分流', [
+					E('ol', { class: 'sv-steps' }, steps.map(function(step, index) {
+						return E('li', { class: next === index ? 'sv-step-active' : '' }, [
+							tag(step[4] ? '✓' : String(index + 1), step[4] ? 'ok' : 'info'),
 							E('div', {}, [E('strong', {}, step[0]), E('small', {}, step[1])]),
-							E('a', { href: '#' + step[2] }, step[0] + ' →')]);
+							E('a', { href: '#' + step[2] }, step[3] + ' →')
+						]);
 					}))
 				]),
-				E('div', { class: 'sv-stack' }, [live, card('启用前须知', [
-					E('p', {}, '试用仅接管一台设备。其他设备和 LuCI 管理访问沿用原有通道。'),
-					E('p', {}, '遇到已知接管冲突时会停止启用。')
+				E('div', { class: 'sv-stack' }, [live, card(locked ? '界面预览' : '启用前须知', [
+					E('p', { class: 'sv-muted' }, locked ? '此构建可以查看界面和校验配置，接管已锁定。' :
+						'试用只接管一台设备，其他设备及 LuCI 管理访问沿用原通道。')
 				])])
 			]));
+			restoreFocus(this.content);
 			return;
 		}
 		this.content.replaceChildren(metrics, live, E('div', { class: 'sv-columns' }, [
-				card('快捷入口', [E('ul', { class: 'sv-links' }, [
-					E('li', {}, this.link('subscriptions', '订阅与节点 · 选择出口')),
-					E('li', {}, this.link('rules', '分流规则 · 编辑规则')),
-					E('li', {}, this.link('settings', '接管范围 · 试用与应用'))
-				])]),
-				card('最近错误', [E('p', {}, current.lastError ?
-					current.lastError.stage + ' · ' + current.lastError.message : '暂无错误'), this.link('settings', '查看诊断')])
-			])
-		);
+			card('快捷入口', [E('ul', { class: 'sv-links' }, [
+				E('li', {}, this.link('subscriptions', '订阅与节点 · 选择出口 →')),
+				E('li', {}, this.link('rules', '分流规则 · 编辑规则 →')),
+				E('li', {}, this.link('settings', '接管范围 · 查看配置 →'))
+			])]),
+			card('最近错误', [current.lastError ? E('div', { class: 'sv-notice sv-notice-warning' }, [
+				E('strong', {}, current.lastError.stage), E('p', {}, current.lastError.message),
+				E('small', { class: 'sv-muted' }, timestamp(current.lastError.at))
+			]) : E('p', { class: 'sv-muted' }, '暂无记录'), this.link('settings', '查看诊断 →')])
+		]));
+		restoreFocus(this.content);
 	},
 
 	renderSubscriptions: function() {
@@ -309,20 +435,39 @@ return view.extend({
 				self.draft.selected = node;
 				self.dirty = true;
 			});
-			return E('label', { class: 'sv-node' }, [radio, E('strong', {}, node),
-				node === current.settings.selected ? E('span', { class: 'sv-green' }, '当前') : E('span')]);
+			var state = current.running && node === current.settings.selected ? '当前出口' :
+				node === current.preferredNode ? '已保存' : '';
+			return E('label', { class: 'sv-node' }, [
+				radio, E('strong', {}, node), state ? tag(state, 'ok') : ''
+			]);
 		}));
 		self.content.replaceChildren(
-			E('section', { class: 'sv-card sv-between' }, [
-				E('div', {}, [E('h3', {}, 'Clash 兼容订阅'),
-					E('span', { class: 'sv-muted' }, current.imported ? current.nodes.length + ' 个节点 · 更新于 ' + timestamp(current.refreshed) : '尚未导入订阅')]),
-				E('div', { class: 'sv-actions' }, [open, refresh])
+			E('section', { class: 'sv-card' }, [
+				E('div', { class: 'sv-section-head' }, [
+					E('div', {}, [
+						E('div', { class: 'sv-inline' }, [E('h3', {}, 'Clash 兼容订阅'), tag(current.imported ? '已导入' : '待导入', current.imported ? 'ok' : '')]),
+						E('span', { class: 'sv-muted' }, current.imported ?
+							current.nodes.length + ' 个节点 · 上次成功更新 ' + timestamp(current.refreshed) : '导入订阅后可选择默认出口。')
+					]),
+					E('div', { class: 'sv-actions' }, [refresh, open])
+				]),
+				self.subscriptionError ? E('div', { class: 'sv-notice sv-notice-warning', role: 'status' }, [
+					E('strong', {}, '刷新失败，保留上次成功导入的节点'),
+					E('p', {}, self.subscriptionError)
+				]) : ''
 			]),
 			E('div', { class: 'sv-node-layout' }, [
-				card('代理策略组', [E('div', { class: 'sv-active-group' }, [E('strong', {}, '默认代理'), E('span', { class: 'sv-badge' }, '内置')]),
-					E('p', { class: 'sv-muted' }, '为代理规则选择一个实际出口。')]),
-				card('出口节点', [current.nodes.length ? nodeCards : E('p', { class: 'sv-empty' }, '导入订阅后可选择出口。'),
-					E('div', { class: 'sv-between' }, [self.link('settings', '预览并应用节点列表 →'), commit])])
+				card('代理策略组', [
+					E('div', { class: 'sv-active-group' }, [E('strong', {}, '默认代理'), tag('手动选择', 'info')])
+				]),
+				E('section', { class: 'sv-card' }, [
+					E('div', { class: 'sv-section-head' }, [E('h3', {}, '出口节点'),
+						current.nodes.length ? tag(current.nodes.length + ' 个', 'info') : '']),
+					current.nodes.length ? nodeCards : emptyState('neutral', '暂无可选节点', '请先导入一份兼容订阅。'),
+					current.nodes.length ? E('div', { class: 'sv-between sv-card-footer' }, [
+						self.link('settings', '查看应用配置 →'), commit
+					]) : ''
+				])
 			])
 		);
 	},
@@ -331,6 +476,7 @@ return view.extend({
 		var self = this;
 		var address = E('input', { type: 'password', value: knownAddress || '', autocomplete: 'off', placeholder: 'https://…' });
 		var error = E('p', { class: 'sv-error', role: 'alert' });
+		var closed = false;
 		var check = button('校验订阅 →', function() {
 			var value = address.value.trim();
 			if (!value.startsWith('https://')) {
@@ -338,28 +484,30 @@ return view.extend({
 				return;
 			}
 			check.disabled = true;
-			error.textContent = '正在读取订阅并校验节点…';
+			error.textContent = '';
+			check.textContent = '校验中…';
 			request('inspect', [self.status.revision, value]).then(function(data) {
-				self.confirmImport(data, value);
+				if (!closed && address.isConnected) self.confirmImport(data, value);
 			}, function(err) {
 				error.textContent = err.message;
 				check.disabled = false;
+				check.textContent = '校验订阅 →';
 			});
 		}, true);
-		ui.showModal('导入订阅', [E('div', { class: 'sailvia sv-modal' }, [
-			E('h3', {}, 'Clash 兼容订阅'),
+		ui.showModal('导入 Clash 兼容订阅', [E('div', { class: 'sailvia sv-modal' }, [
 			field('订阅地址', address), E('p', { class: 'sv-muted' }, '保存后隐藏完整地址。仅导入节点。'),
-			error, E('div', { class: 'sv-actions sv-end' }, [button('取消', ui.hideModal), check])
+			error, E('div', { class: 'sv-actions sv-end' }, [button('取消', function() {
+				closed = true;
+				ui.hideModal();
+			}), check])
 		])]);
 	},
 
 	confirmImport: function(data, address) {
 		var self = this;
 		ui.showModal('校验结果', [E('div', { class: 'sailvia sv-modal' }, [
-			E('div', { class: 'sv-notice sv-green' }, [E('strong', {}, '✓ 校验通过'),
+			E('div', { class: 'sv-notice sv-notice-ok' }, [E('strong', {}, '✓ 校验通过'),
 				E('p', {}, '找到 ' + data.count + ' 个可导入节点。')]),
-			E('ul', { class: 'sv-checks' }, ['已读取订阅', '格式兼容 Clash', '已校验出口节点']
-				.map(function(label) { return E('li', {}, '✓ ' + label); })),
 			E('div', { class: 'sv-actions sv-end' }, [
 				button('返回修改', function() { self.subscriptionDialog(address); }),
 				button('确认导入', function() {
@@ -393,14 +541,16 @@ return view.extend({
 				enabled.checked = rule.enabled;
 				enabled.disabled = !self.canWrite;
 				return E('tr', { class: self.ruleIndex === index ? 'sv-selected' : '' }, [
-					E('td', {}, String(index + 1)), E('td', {}, rule.kind),
+					E('td', {}, String(index + 1)), E('td', {}, tag(rule.kind)),
 					E('td', {}, button(rule.value || '填写匹配值', function() { self.ruleIndex = index; self.renderRules(); })),
-					E('td', {}, rule.exit === 'proxy' ? '代理' : '直连'), E('td', {}, enabled)
+					E('td', {}, tag(rule.exit === 'proxy' ? '默认代理' : '直连', rule.exit === 'proxy' ? 'info' : 'ok')), E('td', {}, enabled)
 				]);
 			}))
 		]);
-		var listPanel = card('分流规则', [
-			E('div', { class: 'sv-between' }, [E('p', { class: 'sv-muted' }, '按列表顺序采用首条命中规则。'), add]),
+		var listPanel = E('section', { class: 'sv-card' }, [
+			E('div', { class: 'sv-section-head' }, [
+				E('div', {}, [E('h3', {}, '分流规则'), E('p', { class: 'sv-muted' }, '按列表顺序采用首条命中规则。')]), add
+			]),
 			rules.length ? E('div', { class: 'sv-table' }, list) : E('p', { class: 'sv-empty' }, '尚未设置规则'),
 			E('div', { class: 'sv-between sv-rule-default' }, [field('未命中时', fallback), preview])
 		]);
@@ -410,10 +560,23 @@ return view.extend({
 			self.content.replaceChildren(listPanel);
 			return;
 		}
-		var kind = select(ruleTypes, rule.kind, function(ev) { rule.kind = ev.target.value; change(); }, '规则类型');
-		var value = E('input', { type: 'text', value: rule.value, placeholder: '例如 example.org 或 192.0.2.0/24',
-			input: function(ev) { rule.value = ev.target.value; change(); } });
-		var target = select(exits, rule.exit, function(ev) { rule.exit = ev.target.value; change(); }, '规则出口');
+		var cells = list.tBodies[0].rows[position].cells;
+		var kind = select(ruleTypes, rule.kind, function(ev) {
+			rule.kind = ev.target.value;
+			cells[1].replaceChildren(tag(rule.kind));
+			change();
+		}, '规则类型');
+		var value = E('input', { type: 'text', value: rule.value, placeholder: '填写域名、IPv4 网段或规则标识',
+			input: function(ev) {
+				rule.value = ev.target.value;
+				cells[2].firstElementChild.textContent = rule.value || '填写匹配值';
+				change();
+			} });
+		var target = select(exits, rule.exit, function(ev) {
+			rule.exit = ev.target.value;
+			cells[3].replaceChildren(tag(rule.exit === 'proxy' ? '默认代理' : '直连', rule.exit === 'proxy' ? 'info' : 'ok'));
+			change();
+		}, '规则出口');
 		function move(to) {
 			rules.splice(to, 0, rules.splice(position, 1)[0]);
 			self.ruleIndex = to;
@@ -436,8 +599,12 @@ return view.extend({
 
 	preview: function() {
 		if (!this.draft.device) {
-			this.note('请在设置与诊断中填写测试设备 IPv4 地址。', true);
-			window.location.hash = 'settings';
+			var message = '请在设置与诊断中填写测试设备 IPv4 地址。';
+			if (this.tab() === 'settings') this.note(message, true);
+			else {
+				this.navigationNotice = message;
+				window.location.hash = 'settings';
+			}
 			return;
 		}
 		this.perform('preview', [this.draftRevision, this.draft]);
@@ -445,53 +612,70 @@ return view.extend({
 
 	confirmApply: function(data) {
 		var self = this;
+		var locked = data.current.captureAvailable === false;
 		function describe(settings) {
-			return E('div', {}, [
-				E('p', {}, '测试设备 · ' + (settings.device || '未设置')),
-				E('p', {}, '默认策略 · ' + (settings.default === 'proxy' ? '代理' : '直连')),
-				E('p', {}, '选择节点 · ' + (settings.selected || '未选择')),
-				E('ol', {}, (settings.rules || []).map(function(rule) {
-					return E('li', {}, [rule.kind, rule.value || '未填写', rule.exit === 'proxy' ? '代理' : '直连', rule.enabled ? '启用' : '停用'].join(' · '));
-				}))
-			]);
+			var rules = settings.rules || [];
+			return [
+				facts([
+					['测试设备', settings.device || '未设置'],
+					['默认策略', settings.default === 'proxy' ? '默认代理' : '直连'],
+					['选择节点', settings.selected || '未选择']
+				]),
+				rules.length ? E('ol', { class: 'sv-config-rules' }, rules.map(function(rule) {
+					return E('li', {}, [rule.kind, rule.value || '未填写',
+						rule.exit === 'proxy' ? '默认代理' : '直连', rule.enabled ? '启用' : '停用'].join(' · '));
+				})) : E('p', { class: 'sv-muted' }, '暂无规则')
+			];
 		}
-		ui.showModal(data.current.activeRevision ? '应用前预览' : '首次启用与配置应用', [
-			E('div', { class: 'sailvia' }, E('div', { class: 'sv-notice' }, [
-				E('strong', {}, data.proposed.device + ' · 待接管'),
-				E('p', {}, '仅接管这台测试设备。其他设备和 LuCI 管理访问沿用原有通道。')
-			])),
-			E('div', { class: 'sailvia sv-columns sv-preview' }, [
-				card('当前配置', [describe(data.current.settings)]),
-				card('待应用配置 v' + data.revision, [describe(data.proposed)])
-			]),
-			E('div', { class: 'sailvia sv-actions sv-end' }, data.current.captureAvailable === false ?
-				[E('span', {}, '界面预览模式下流量接管已锁定。'), button('关闭预览', ui.hideModal, true)] : [
+		ui.showModal(locked ? '配置预览' : data.current.activeRevision ? '应用前预览' : '首次启用与配置应用', [
+			E('div', { class: 'sailvia sv-modal' }, [
+				E('div', { class: 'sv-notice' }, [
+					E('div', { class: 'sv-between' }, [
+						E('strong', {}, data.proposed.device), tag(locked ? '仅预览' : '待接管', 'info')
+					]),
+					E('p', {}, locked ? '界面预览模式下流量接管已锁定。' : '确认后只接管这一台测试设备。')
+				]),
+				E('div', { class: 'sv-columns' }, [
+					card('当前配置', describe(data.current.settings)),
+					card('待应用配置 v' + data.revision, describe(data.proposed))
+				]),
+				E('div', { class: 'sv-actions sv-end' }, locked ? [button('关闭预览', ui.hideModal, true)] : [
 					button('取消', ui.hideModal),
 					button('确认启用', function() {
 						ui.hideModal();
 						self.perform('apply', [data.current.revision, data.proposed], '配置已应用，单设备接管已启用。');
 					}, true)
 				])
+			])
 		]);
 	},
 
 	renderSettings: function() {
 		var self = this;
-		var current = this.status;
-		var device = E('input', { type: 'text', inputmode: 'decimal', value: self.draft.device, placeholder: '192.0.2.28',
-			disabled: !self.canWrite || null, input: function(ev) { self.draft.device = ev.target.value.trim(); self.dirty = true; } });
-		var preview = button('预览并应用', function() { self.preview(); }, true);
-		var disable = button('停用接管', function() {
-			self.perform('disable', [current.revision], '接管已停用。');
+		var locked = self.status.captureAvailable === false;
+		var device = E('input', { type: 'text', inputmode: 'decimal', value: self.draft.device, placeholder: '填写测试设备 IPv4 地址',
+			disabled: !self.canWrite || null, input: function(ev) {
+				self.draft.device = ev.target.value.trim();
+				self.dirty = true;
+				self.renderDiagnostic();
+			} });
+		var preview = button(locked ? '预览配置' : '预览并应用', function() { self.preview(); }, true);
+		self.disableButton = button('停用接管', function() {
+			self.perform('disable', [self.status.revision], '接管已停用。');
 		});
-		var rollback = button('恢复上一配置', function() {
+		self.rollbackButton = button('恢复上一配置', function() {
+			var current = self.status;
 			ui.showModal('恢复配置 v' + current.previousRevision, [
-				E('p', {}, '恢复上一份已应用的设备、规则与出口设置。'),
-				button('取消', ui.hideModal),
-				button('恢复', function() {
-					ui.hideModal();
-					self.perform('rollback', [current.revision], '已恢复上一配置。');
-				}, true)
+				E('div', { class: 'sailvia sv-modal' }, [
+					E('p', {}, '恢复上一份已应用的设备、规则与出口设置。'),
+					E('div', { class: 'sv-actions sv-end' }, [
+						button('取消', ui.hideModal),
+						button('恢复', function() {
+							ui.hideModal();
+							self.perform('rollback', [current.revision], '已恢复上一配置。');
+						}, true)
+					])
+				])
 			]);
 		});
 		var reset = button('撤销未应用变更', function() {
@@ -499,48 +683,72 @@ return view.extend({
 			self.note('已重新载入当前配置。');
 			self.draw();
 		});
-		preview.disabled = !self.canWrite;
-		disable.disabled = !self.canWrite || !current.enabled;
-		rollback.disabled = !self.canWrite || !current.previousRevision;
+		preview.disabled = reset.disabled = !self.canWrite;
+		self.scopeStatus = E('div');
+		self.configStatus = E('div');
 		self.diagnostic = E('div');
-		self.content.replaceChildren(E('div', { class: 'sv-columns' }, [
+		self.content.replaceChildren(E('div', { class: 'sv-columns sv-settings' }, [
 			E('div', { class: 'sv-stack' }, [
 				card('接管范围', [
-					E('p', { class: 'sv-muted' }, '先为一台 LAN 测试设备指定固定 IPv4 地址。'),
-					E('div', { class: 'sv-notice' }, [
-						E('strong', {}, current.running ? '已接管 1 台' : '已接管 0 台'),
-						E('p', {}, '其他设备和 LuCI 管理访问沿用原有通道。')
-					]),
-					E('div', { class: 'sv-form' }, [field('测试设备 IPv4', device), preview, disable])
+					self.scopeStatus,
+					E('div', { class: 'sv-form' }, [field('测试设备 IPv4', device), preview, locked ? '' : self.disableButton])
 				]),
 				card('配置与恢复', [
-					E('p', {}, current.activeRevision ? '当前配置 v' + current.activeRevision : '尚未应用配置'),
-					E('div', { class: 'sv-actions' }, [rollback, reset])
+					self.configStatus,
+					E('div', { class: 'sv-actions sv-card-footer' }, [locked ? '' : self.rollbackButton, reset])
 				])
 			]),
-			card('设置与诊断', [self.diagnostic])
+			card('诊断日志', [self.diagnostic])
 		]));
 		self.renderDiagnostic();
 	},
 
 	renderDiagnostic: function() {
 		var current = this.status;
-		this.diagnostic.replaceChildren(
-			E('p', {}, '运行配置 · ' + (current.activeRevision ? 'v' + current.activeRevision : '未应用')),
-			E('p', {}, '核心版本 · ' + (current.version || '未知')),
-			E('p', {}, '接管冲突 · ' + (current.captureAvailable === false ? '界面预览 · 不检查接管环境' : (current.conflict || '当前未检测到已知冲突'))),
-			E('section', { class: 'sv-notice' }, [
-				E('strong', {}, current.lastError ? current.lastError.stage : '最近一次应用'),
-				E('p', {}, current.lastError ? current.lastError.message : (current.running ? '健康检查通过，配置正在生效。' : '服务当前停用。')),
-				current.lastError ? E('time', { class: 'sv-muted', datetime: current.lastError.at }, timestamp(current.lastError.at)) : E('span')
-			])
+		var locked = current.captureAvailable === false;
+		var activeDevice = current.running ? current.settings.device : '';
+		var pending = this.draft.device && this.draft.device !== activeDevice;
+		this.disableButton.disabled = !this.canWrite || locked || !current.enabled;
+		this.rollbackButton.disabled = !this.canWrite || locked || !current.previousRevision;
+		this.scopeStatus.replaceChildren(
+			facts([
+				['当前接管', activeDevice ? tag('已接管 1 台', 'ok') : tag('已接管 0 台')],
+				['在用设备', activeDevice || '—'],
+				['待应用设备', pending ? this.draft.device : '—']
+			]),
+			E('p', { class: 'sv-muted' }, locked ? '界面预览 · 接管锁定。' : '试用只接管一台固定 IPv4 设备。')
 		);
+		this.configStatus.replaceChildren(facts([
+			['当前配置', current.activeRevision ? 'v' + current.activeRevision : '未应用'],
+			['上一份配置', current.previousRevision ? 'v' + current.previousRevision : '暂无'],
+			['核心版本', current.version || '未知']
+		]));
+		var conflict = locked ? '界面预览 · 接管锁定' : this.diagnosticError ? '暂不可用' :
+			current.conflict || (this.diagnosticLoaded ? '未检测到已知冲突' : '正在检查');
+		this.diagnostic.replaceChildren(
+			facts([['接管冲突', conflict]]),
+			this.diagnosticError ? emptyState('warning', '暂时无法读取诊断', this.diagnosticError) :
+				current.lastError ? E('div', { class: 'sv-notice sv-notice-warning' }, [
+					E('div', { class: 'sv-between' }, [
+						E('strong', {}, current.lastError.stage),
+						E('time', { class: 'sv-muted', datetime: current.lastError.at }, timestamp(current.lastError.at))
+					]),
+					E('p', {}, current.lastError.message)
+				]) : E('p', { class: 'sv-muted' }, '暂无错误记录')
+		);
+	},
+
+	clearFilters: function() {
+		this.filters = { source: '', target: '', exit: '' };
+		this.selected = '';
+		this.targetFilter.value = '';
+		this.renderConnectionList();
 	},
 
 	renderConnections: function() {
 		var self = this;
 		self.connectionList = E('div');
-		var target = E('input', { type: 'search', class: 'sv-target', 'aria-label': '搜索目标域名或 IP',
+		self.targetFilter = E('input', { type: 'search', class: 'sv-target', 'aria-label': '搜索目标域名或 IP',
 			placeholder: '搜索目标域名或 IP', value: self.filters.target, input: function(ev) {
 				self.filters.target = ev.target.value;
 				self.renderConnectionList();
@@ -556,18 +764,21 @@ return view.extend({
 		var pause = button(self.paused ? '恢复刷新' : '暂停刷新', function() {
 			self.paused = !self.paused;
 			pause.textContent = self.paused ? '恢复刷新' : '暂停刷新';
+			pause.setAttribute('aria-pressed', String(self.paused));
+			self.renderConnectionList();
 			if (!self.paused) self.update();
 		});
-		var clear = button('清除筛选', function() {
-			self.filters = {source:'', target:'', exit:''};
-			self.selected = '';
-			target.value = '';
-			self.renderConnectionList();
-		});
+		pause.setAttribute('aria-pressed', String(!!self.paused));
+		self.connectionCount = E('span', { class: 'sv-tag sv-tag-info' });
 		self.connectionCard = E('section', { class: 'sv-card sv-connection-card' }, [
 			E('div', { class: 'sv-list-controls' }, [
-				E('div', { class: 'sv-between' }, [E('h3', {}, '实时连接'), pause]),
-				E('div', { class: 'sv-form sv-filters' }, [target, self.sourcePicker, self.exitPicker, clear])
+				E('div', { class: 'sv-section-head' }, [E('div', { class: 'sv-inline' }, [
+					E('h3', {}, '实时连接'), self.connectionCount
+				]), pause]),
+				E('div', { class: 'sv-form sv-filters' }, [
+					self.targetFilter, self.sourcePicker, self.exitPicker,
+					button('清除筛选', function() { self.clearFilters(); })
+				])
 			]),
 			self.connectionList
 		]);
@@ -578,70 +789,98 @@ return view.extend({
 	renderConnectionList: function() {
 		var self = this;
 		if (!self.connectionList) return;
+		var active = document.activeElement;
+		var focusKey = self.connectionList.contains(active) ? active.getAttribute('data-focus-key') : null;
+		var connections = self.feed.rows;
 		function options(picker, values, empty, selected) {
 			var unique = Array.from(new Set(selected ? values.concat(selected) : values)).sort();
-			picker.replaceChildren(E('option', { value: '' }, empty),
-				...unique.map(function(value) { return E('option', { value: value }, value); }));
+			var options = ['', ...unique.filter(Boolean)].map(function(value) {
+				return E('option', { value: value }, value || empty);
+			});
+			var previous = Array.from(picker.options).map(function(option) { return option.value; });
+			if (previous.join('\n') !== options.map(function(option) { return option.value; }).join('\n'))
+				picker.replaceChildren(...options);
 			picker.value = selected;
 		}
-		options(self.sourcePicker, self.rows.map(function(row) { return row.sourceIp; }), '全部设备', self.filters.source);
-		options(self.exitPicker, self.rows.map(exitName), '全部出口', self.filters.exit);
-		var rows = self.rows.filter(function(row) {
-			var target = (row.targetHost + ' ' + row.targetIp).toLowerCase();
+		options(self.sourcePicker, connections.map(function(row) { return row.sourceIp; }), '全部设备', self.filters.source);
+		options(self.exitPicker, connections.map(exitName), '全部出口', self.filters.exit);
+		var targetQuery = self.filters.target.trim().toLowerCase();
+		var rows = connections.filter(function(row) {
+			var target = [row.targetHost, row.targetIp].filter(Boolean).join(' ').toLowerCase();
 			return (!self.filters.source || row.sourceIp === self.filters.source) &&
-				target.indexOf(self.filters.target.trim().toLowerCase()) >= 0 &&
+				target.indexOf(targetQuery) >= 0 &&
 				(!self.filters.exit || exitName(row) === self.filters.exit);
 		});
+		self.connectionCount.hidden = self.feed.state !== 'fresh';
+		self.connectionCount.textContent = rows.length + ' / ' + connections.length;
 		var index = rows.findIndex(function(row) { return row.id === self.selected; });
 		var detail = rows[index];
 		var show = function(row) {
+			var previous = self.selected;
 			self.selected = row ? row.id : '';
 			self.renderConnectionList();
-			if (row && self.detailsTitle) self.detailsTitle.focus();
+			if (row) self.detailsTitle.focus();
+			else self.focusConnection('row:' + previous) || self.targetFilter.focus();
 		};
 		var table = E('table', { class: 'sv-connections sv-live-table' }, [
-			E('thead', {}, E('tr', {}, ['目标地址', '命中规则', '策略组', '实际出口', '连接流量'].map(function(name) { return E('th', { scope: 'col' }, name); }))),
+			E('thead', {}, E('tr', {}, ['目标地址', '命中规则', '策略组', '实际出口', '连接流量'].map(function(name) {
+				return E('th', { scope: 'col' }, name);
+			}))),
 			E('tbody', {}, rows.map(function(row) {
-				var name = button(endpoint(row.targetHost || row.targetIp, row.targetPort), function() { show(row); });
-				name.setAttribute('aria-expanded', row.id === self.selected);
+				var title = [
+					E('strong', {}, endpoint(row.targetHost || row.targetIp, row.targetPort)),
+					tag(row.protocol || '未知'),
+					E('span', { class: 'sv-mobile sv-mobile-meta' }, [
+						E('span', {}, (row.sourceIp || '未知') + ' → ' + exitName(row)),
+						E('span', { class: 'sv-bytes' }, '↓ ' + size(row.download) + '　 ↑ ' + size(row.upload) + '　 ' + elapsed(row.start))
+					])
+				];
+				var open = E('button', { type: 'button', class: 'sv-row-open', 'data-focus-key': 'row:' + row.id,
+					'aria-expanded': String(row.id === self.selected), click: function() { show(row); } }, title);
 				return E('tr', { class: row.id === self.selected ? 'sv-selected' : '' }, [
-					E('td', {}, [name, E('small', { class: 'sv-desktop' }, row.protocol || '未知'),
-						E('small', { class: 'sv-mobile' }, row.sourceIp + ' → ' + exitName(row)),
-						E('small', { class: 'sv-mobile' }, '↓ ' + size(row.download) + '  ↑ ' + size(row.upload) + ' · ' + elapsed(row.start))]),
-					E('td', {}, ruleName(row)), E('td', {}, groupName(row)),
-					E('td', { class: row.exitKind === 'direct' ? 'sv-green' : '' }, exitName(row)),
-					E('td', {}, '↓ ' + size(row.download) + '  ↑ ' + size(row.upload))
+					E('td', {}, open), E('td', {}, ruleName(row)), E('td', {}, groupName(row)),
+					E('td', {}, tag(exitName(row), row.exitKind === 'direct' ? 'ok' : row.exitKind === 'proxy' ? 'info' : '')),
+					E('td', { class: 'sv-bytes' }, [E('span', {}, '↓ ' + size(row.download)), E('span', {}, '↑ ' + size(row.upload))])
 				]);
 			}))
 		]);
-		var empty = self.feedError || (self.available ? '没有符合条件的活动连接' : '当前没有可观察的已接管流量');
 		var list = E('div', { class: 'sv-list-panel' }, [
-			E('p', { class: 'sv-muted' }, rows.length + ' / ' + self.rows.length + ' 条活动连接'),
-			E('div', { class: 'sv-table' }, rows.length ? table : E('p', { class: 'sv-empty' }, empty))
+			rows.length ? E('div', { class: 'sv-table' }, table) : self.feedEmpty(connections.length > 0)
 		]);
 		var cols = E('div', { class: detail ? 'sv-inspector' : '' }, [list]);
 		self.connectionCard.classList.toggle('sv-detail-open', !!detail);
 		if (detail) {
-			self.detailsTitle = E('h4', { tabindex: '-1' }, '连接详情');
+			self.detailsTitle = E('h4', { tabindex: '-1', 'data-focus-key': 'detail' }, '连接详情');
+			var back = button('返回列表', function() { show(null); });
 			var previous = button('上一条', function() { show(rows[index - 1]); });
 			var next = button('下一条', function() { show(rows[index + 1]); });
+			[back, previous, next].forEach(function(control, n) { control.setAttribute('data-focus-key', 'detail:' + n); });
 			previous.disabled = index === 0;
 			next.disabled = index === rows.length - 1;
-			var traffic = [['下载', size(detail.download)], ['上传', size(detail.upload)], ['时长', elapsed(detail.start)]];
 			cols.append(E('aside', { class: 'sv-detail', 'aria-label': '连接详情' }, [
-				E('div', { class: 'sv-between' }, [self.detailsTitle, button('返回列表', function() { show(null); })]),
-				E('div', { class: 'sv-between' }, [
+				E('div', { class: 'sv-section-head' }, [self.detailsTitle, back]),
+				E('div', { class: 'sv-between sv-preview-target' }, [
 					E('div', {}, [E('small', { class: 'sv-muted' }, '目标地址'),
-						E('h4', {}, endpoint(detail.targetHost || detail.targetIp, detail.targetPort))]),
-					E('span', { class: 'sv-badge' }, detail.protocol || '未知')
+						E('p', {}, E('strong', {}, endpoint(detail.targetHost || detail.targetIp, detail.targetPort)))]),
+					tag(detail.protocol || '未知')
 				]),
-				path(detail), E('dl', { class: 'sv-traffic' }, traffic.map(function(metric) {
-					return E('div', {}, [E('dt', {}, metric[0]), E('dd', {}, metric[1])]);
-				})),
-				E('div', { class: 'sv-between' }, [previous, E('span', {}, (index + 1) + ' / ' + rows.length), next])
+				path(detail),
+				facts([['下载', size(detail.download)], ['上传', size(detail.upload)], ['时长', elapsed(detail.start)]]),
+				E('div', { class: 'sv-between sv-card-footer' }, [previous, E('span', {}, (index + 1) + ' / ' + rows.length), next])
 			]));
 		}
-		self.connectionList.replaceChildren(cols, E('p', { class: 'sv-muted sv-connection-foot' },
-			'路径来自 Mihomo 运行数据' + (self.updated ? ' · 更新于 ' + self.updated.toLocaleTimeString() : '') + ' · 不保存历史'));
+		self.connectionList.replaceChildren(cols, E('footer', { class: 'sv-connection-foot' }, [
+			E('span', {}, 'Mihomo 运行数据 · 仅显示已观察到的流量'),
+			E('span', {}, (self.paused ? '已暂停 · ' : '') + self.feedTime())
+		]));
+		if (focusKey && !self.focusConnection(focusKey)) self.targetFilter.focus();
+	},
+
+	focusConnection: function(key) {
+		var node = Array.from(this.connectionList.querySelectorAll('[data-focus-key]')).find(function(element) {
+			return element.getAttribute('data-focus-key') === key && element.getClientRects().length && !element.disabled;
+		});
+		if (node) node.focus({ preventScroll: true });
+		return !!node;
 	}
 });
