@@ -42,7 +42,9 @@ scripts/                仓库通用脚本
 
 ## 项目规格
 
-功能、设计、任务和验收统一用 [OpenSpec](./openspec/config.yaml) 管理。当前提案：[OpenWrt 首版](./openspec/changes/bootstrap-openwrt-mvp/proposal.md)。实现和验收完成后再归档。
+功能、设计、任务和验收统一用 [OpenSpec](./openspec/config.yaml) 管理。当前优先开发：[按目的地域选择默认线路](./openspec/changes/add-regional-fallback-routing/proposal.md)。[OpenWrt 首版](./openspec/changes/bootstrap-openwrt-mvp/proposal.md)仍待收尾；[Geo 数据 URL 更新](./openspec/changes/add-geo-data-url-updates/proposal.md)保留提案、排在地域选线之后。
+
+已归档：[fw3 接管与原生分流](./openspec/changes/archive/2026-12-20-support-fw3-passwall2-migration/verification.md)、[OpenAI QUIC 分流](./openspec/changes/archive/2026-12-20-scope-openai-quic-routing/verification.md)。正式规格见 [OpenSpec 规格目录](./openspec/specs/)。
 
 ## 项目状态
 

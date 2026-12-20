@@ -32,11 +32,12 @@ const (
 var firewallBackend = "fw4"
 
 type scope struct {
-	ports   PortScope
-	router  bool
-	device  string
-	iface   string
-	subnets []string
+	ports      PortScope
+	openAIQUIC bool
+	router     bool
+	device     string
+	iface      string
+	subnets    []string
 }
 
 var interfaceName = regexp.MustCompile("^[a-zA-Z0-9_.-]{1,15}$")
@@ -318,12 +319,16 @@ func (s scope) excludes() []string {
 }
 
 func captureRules(s scope) string {
-	var limits string
-	if s.ports.TCP != "" {
-		limits += "add rule inet " + ownTable + " divert tcp dport != { " + s.ports.TCP + " } return\n"
-	}
-	if s.ports.UDPBypass != "" {
-		limits += "add rule inet " + ownTable + " divert udp dport { " + s.ports.UDPBypass + " } return\n"
+	limits := func(chain string, router bool) string {
+		var rules string
+		prefix := "add rule inet " + ownTable + " " + chain
+		if s.ports.TCP != "" {
+			rules += prefix + " tcp dport != { " + s.ports.TCP + " } return\n"
+		}
+		if ports := s.udpBypass(router); ports != "" {
+			rules += prefix + " udp dport { " + ports + " } return\n"
+		}
+		return rules
 	}
 	var localDelivery string
 	if s.router {
@@ -341,7 +346,7 @@ add rule inet %[1]s divert ip daddr { %[5]s } return
 add rule inet %[1]s divert th dport { 17891, 17892 } return
 %[6]sadd rule inet %[1]s divert meta l4proto { tcp, udp } tproxy ip to :17891 meta mark set meta mark | %[4]s accept
 add rule inet %[1]s dns iifname "%[2]s" ip saddr %[3]s meta l4proto { tcp, udp } th dport 53 ct mark set ct mark | %[4]s redirect to :17892
-`, ownTable, s.iface, s.device, mark, strings.Join(s.excludes(), ", "), limits, localDelivery)
+`, ownTable, s.iface, s.device, mark, strings.Join(s.excludes(), ", "), limits("divert", false), localDelivery)
 	if !s.router {
 		return rules
 	}
@@ -354,7 +359,7 @@ add rule inet %[1]s output fib daddr type { local, broadcast, multicast } return
 add rule inet %[1]s output ip daddr { %[3]s } return
 add rule inet %[1]s output th dport { 53, 17891, 17892 } return
 %[4]sadd rule inet %[1]s output meta mark set meta mark | %[5]s
-`, ownTable, bypassMark, strings.Join(s.excludes(), ", "), strings.ReplaceAll(limits, " divert ", " output "), mark)
+`, ownTable, bypassMark, strings.Join(s.excludes(), ", "), limits("output", true), mark)
 }
 
 func nftFingerprint() ([32]byte, error) {

@@ -86,8 +86,8 @@ func (c legacyChain) install(lan scope) string {
 		if lan.ports.TCP != "" {
 			rule("-p tcp -m multiport ! --dports " + lan.ports.TCP + " -j RETURN")
 		}
-		if lan.ports.UDPBypass != "" {
-			rule("-p udp -m multiport --dports " + lan.ports.UDPBypass + " -j RETURN")
+		if ports := lan.udpBypass(false); ports != "" {
+			rule("-p udp -m multiport --dports " + ports + " -j RETURN")
 		}
 		for _, proto := range []string{"tcp", "udp"} {
 			rule("-p " + proto + " -m multiport ! --dports 53,17891,17892 -j TPROXY --on-port 17891 --tproxy-mark " + mark + "/" + mark)

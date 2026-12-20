@@ -81,6 +81,7 @@ function changeRows(current, draft, tests = []) {
 	add('出口', current.selected, draft.selected);
 	add('默认策略', label(current.default, tests), label(draft.default, tests));
 	add('路由器本机', current.router ? '接管' : '不接管', draft.router ? '接管' : '不接管');
+	add('OpenAI QUIC 分流', current.openaiQuic ? '启用' : '关闭', draft.openaiQuic ? '启用' : '关闭');
 	if (JSON.stringify(current.dns ?? null) !== JSON.stringify(draft.dns ?? null))
 		add('DNS', current.dns?.remote ? '分流' : '直连', draft.dns?.remote ? '分流（已调整）' : '直连（已调整）');
 	const old = current.rules || [];

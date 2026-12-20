@@ -264,8 +264,8 @@ func legacyScopeConflict(dump string, lan scope, owned bool) error {
 					p.ports = scopePorts
 				}
 			}
-			if proto == "udp" && lan.ports.UDPBypass != "" {
-				if bypass, ok := legacyPorts(lan.ports.UDPBypass); ok {
+			if ports := lan.udpBypass(check.router); proto == "udp" && ports != "" {
+				if bypass, ok := legacyPorts(ports); ok {
 					p.ports = restrictPorts(p.ports, bypass, true)
 				}
 			}

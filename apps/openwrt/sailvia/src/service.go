@@ -145,6 +145,18 @@ func (s *service) validate(snapshot *Snapshot) (map[string]any, error) {
 	}
 	if match := coreRuleIndex.FindSubmatch(output); len(match) > 1 {
 		idx, _ := strconv.Atoi(string(match[1]))
+		if snapshot.Settings.OpenAIQUIC {
+			prefix := 1 // scoped DIRECT fallback
+			for _, r := range snapshot.Settings.Rules {
+				if r.Enabled && openAIQUICMatch(r, strings.ToLower(strings.TrimSpace(r.Value))) {
+					prefix++
+				}
+			}
+			if idx < prefix {
+				return nil, errors.New("Mihomo 拒绝 OpenAI QUIC 分流，请检查核心或 OpenAI Geo 集合")
+			}
+			idx -= prefix
+		}
 		enabled := 0
 		for i, r := range snapshot.Settings.Rules {
 			if !r.Enabled {
@@ -256,6 +268,7 @@ func (s *service) preflight(snapshot *Snapshot) (map[string]any, scope, error) {
 		return nil, scope{}, err
 	}
 	lan.ports = snapshot.Settings.Ports
+	lan.openAIQUIC = snapshot.Settings.OpenAIQUIC
 	lan.router = snapshot.Settings.Router
 	if err := lan.ports.validate(); err != nil {
 		return nil, scope{}, err

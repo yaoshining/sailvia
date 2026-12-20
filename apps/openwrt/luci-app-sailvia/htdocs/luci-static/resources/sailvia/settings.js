@@ -62,6 +62,7 @@ function confirm(app, data) {
 		el('strong', {}, locked ? '测试设备 · 仅预览' : next.router ? '接管测试设备和路由器本机' : '只接管这台设备'),
 		device(app, next.device, locked ? badge('仅预览', 'neutral') : badge('待接管')),
 		next.router && notice('warn', '路由器本机的 IPv4 TCP / UDP 也会分流', '路由器自身 DNS、局域网连接与入站服务的回复保持原路径。'),
+		next.openaiQuic && notice('info', '所选来源的 UDP/443 将进入 Mihomo', '仅识别成功的 OpenAI QUIC 使用现有 OpenAI 出口，其余直连。若选择的是 NAT 网关，其下设备共用此例外。'),
 		box('sv-between', el('strong', {}, '待应用配置 v' + data.revision), badge('校验通过', 'ok')),
 		next.ports && (next.ports.tcp || next.ports.udpBypass) && notice('neutral', '单设备 IPv4 · DNS 单独处理',
 			'TCP：' + (next.ports.tcp || '全部') + '；UDP 旁路：' + (next.ports.udpBypass || '无')),
@@ -351,6 +352,14 @@ function render(app) {
 	} });
 	router.checked = !!app.draft.router;
 	router.disabled = !app.canWrite;
+	const offerOpenAIQUIC = app.draft.openaiQuic || (app.status.protocolRules && app.draft.ports?.udpBypass?.split(',').includes('443'));
+	const openaiQuic = el('input', { type: 'checkbox', change: ev => {
+		if (ev.target.checked) app.draft.openaiQuic = true;
+		else delete app.draft.openaiQuic;
+		app.dirty = true;
+	} });
+	openaiQuic.checked = !!app.draft.openaiQuic;
+	openaiQuic.disabled = !app.canWrite || (!app.status.protocolRules && !openaiQuic.checked);
 	const reset = btn('撤销更改', () => {
 		app.resetDraft();
 		app.note('');
@@ -362,6 +371,8 @@ function render(app) {
 		box('sv-host sv-host-header', el('span', {}), '来源设备', '源 IP', '当前状态'),
 		app.deviceList, box('sv-pad sv-stack', w.field('测试设备 IPv4', app.deviceInput),
 			el('label', { class: 'sv-flex' }, router, '同时接管路由器本机 IPv4'),
+			offerOpenAIQUIC && box('sv-stack', el('label', { class: 'sv-flex' }, openaiQuic, 'OpenAI QUIC 分流'),
+				el('p', {}, '仅对所选 IPv4 来源生效。需要启用适用的 OpenAI 代理规则；其他 UDP/443 经 Mihomo 后仍直连。')),
 			app.status.running && app.status.settings.router && badge('本机接管已启用', 'warn'), app.scopeMessage),
 		box('sv-between sv-footer', el('small', {}, '确认前不会更改接管范围'), box('sv-actions', reset, app.previewButton)));
 	app.recovery = box('sv-card sv-pad sv-stack sv-recovery');

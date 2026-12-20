@@ -18,7 +18,7 @@ mode=visual-preview
 depends='ca-bundle, rpcd'
 description='Locked preview with native subscriptions and routing rules. Traffic capture is unavailable.'
 if [[ ${3:-} == --fw3-trial ]]; then
-	version='0.1.0~trial1-8'
+	version='0.1.0~trial1-9'
 	mode=full
 	depends+=', firewall, ip-full, iptables-zz-legacy, ip6tables-zz-legacy, iptables-mod-extra, iptables-mod-conntrack-extra, iptables-mod-tproxy, conntrack'
 	description='Experimental fw3 backend. Starts disabled. Select one IPv4 device; router-local capture is separately opt-in.'

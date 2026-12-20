@@ -65,14 +65,15 @@ type Rule struct {
 }
 
 type Settings struct {
-	Ports     PortScope    `json:"ports"`
-	DNS       *DNSSettings `json:"dns,omitempty"`
-	Router    bool         `json:"router,omitempty"`
-	SystemGeo bool         `json:"systemGeo,omitempty"`
-	Device    string       `json:"device"`
-	Default   string       `json:"default"`
-	Rules     []Rule       `json:"rules"`
-	Selected  string       `json:"selected"`
+	Ports      PortScope    `json:"ports"`
+	DNS        *DNSSettings `json:"dns,omitempty"`
+	Router     bool         `json:"router,omitempty"`
+	OpenAIQUIC bool         `json:"openaiQuic,omitempty"`
+	SystemGeo  bool         `json:"systemGeo,omitempty"`
+	Device     string       `json:"device"`
+	Default    string       `json:"default"`
+	Rules      []Rule       `json:"rules"`
+	Selected   string       `json:"selected"`
 }
 
 type Subscription struct {
@@ -212,6 +213,9 @@ func compileConfig(snapshot *Snapshot, geoDir, controller string) (map[string]an
 	if err := settings.Ports.validate(); err != nil {
 		return nil, err
 	}
+	if settings.OpenAIQUIC && (!supportsProtocolRules() || !validDevice(settings.Device) || !settings.Ports.bypassesUDP443()) {
+		return nil, errors.New("OpenAI QUIC 分流需要支持应用协议识别的核心、测试设备 IPv4 和现有 UDP/443 旁路")
+	}
 	if len(settings.Rules) > 512 {
 		return nil, errors.New("最多可以设置 512 条规则")
 	}
@@ -236,6 +240,8 @@ func compileConfig(snapshot *Snapshot, geoDir, controller string) (map[string]an
 	}
 	rules := make([]string, 0, len(settings.Rules)+1)
 	usesSniffProtocol := false
+	var quicRules []string
+	quicProxy := false
 	for i, rule := range settings.Rules {
 		if !rule.Enabled {
 			continue
@@ -274,6 +280,17 @@ func compileConfig(snapshot *Snapshot, geoDir, controller string) (map[string]an
 			expr = "AND,((" + expr + "),(" + strings.Join(cond, "),(") + "))"
 		}
 		rules = append(rules, expr+","+target)
+		if settings.OpenAIQUIC && openAIQUICMatch(rule, value) {
+			quicRules = append(quicRules, scopedQUICRule(settings.Device, rule.Kind+","+value, target))
+			quicProxy = quicProxy || target != "DIRECT"
+		}
+	}
+	if settings.OpenAIQUIC {
+		if !quicProxy {
+			return nil, errors.New("OpenAI QUIC 分流需要一条已启用、允许 QUIC 且指定代理出口的 OpenAI 域名或 GeoSite 规则")
+		}
+		quicRules = append(quicRules, scopedQUICRule(settings.Device, "", "DIRECT"))
+		rules = append(quicRules, rules...)
 	}
 	rules = append(rules, "MATCH,"+fallback)
 	httpPorts, tlsPorts := []int{80, 8080}, []int{443, 8443}

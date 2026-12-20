@@ -8,7 +8,7 @@
 | OpenWrt 25.12.0 官方 SDK | x86/64 | apk | `sailvia`、`luci-app-sailvia`（.apk） | Mihomo v1.19.29，amd64 v1 |
 | iStoreOS 22.03.7-2025051615 官方 E20C 镜像 | rockchip/rk35xx · aarch64_cortex-a53 | opkg | `sailvia`、`luci-app-sailvia`（.ipk 界面预览） | Mihomo v1.19.29，ARM64 |
 | iStoreOS 22.03.7 实机（首次界面验收） | E20C · aarch64_cortex-a53 | opkg | 后台 `0.1.0~preview1-2`、LuCI `0.1.0~preview1-3` | 接管锁定，未启动核心 |
-| iStoreOS 22.03.7 实机（[原生订阅和分流组验收](../support-fw3-passwall2-migration/verification.md)） | E20C · aarch64_cortex-a53 | opkg | 前后台均为 `0.1.0~preview1-5` | 接管锁定，草稿已保存，未切换流量 |
+| iStoreOS 22.03.7 实机（[原生订阅和分流组验收](../archive/2026-12-20-support-fw3-passwall2-migration/verification.md)） | E20C · aarch64_cortex-a53 | opkg | 前后台均为 `0.1.0~preview1-5` | 接管锁定，草稿已保存，未切换流量 |
 
 对应 SDK 与实测根文件系统均校验 SHA-256。矩阵选择 x86/64 建立两种打包的可重现基线。固件下载目录见 [OpenWrt 24.10.6](https://downloads.openwrt.org/releases/24.10.6/targets/x86/64/) 和 [OpenWrt 25.12.0](https://downloads.openwrt.org/releases/25.12.0/targets/x86/64/)。
 
