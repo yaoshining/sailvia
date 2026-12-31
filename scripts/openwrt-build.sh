@@ -28,17 +28,25 @@ if [[ ! -e feeds.conf.default ]]; then
 	# from the same official URL; a pinned digest still gates extraction.
 	url="https://downloads.openwrt.org/releases/$version/targets/x86/64/$archive"
 	partial="$archive.part"
-	for attempt in 1 2 3; do
-		if curl --http1.1 --fail --location --connect-timeout 20 --max-time 900 \
+	# Retain partial bytes across short server disconnects, but reserve at
+	# least 20 minutes of the one-hour CI job for the actual package tests.
+	deadline=$((SECONDS + 2400))
+	downloaded=false
+	for ((attempt=1; attempt<=10; attempt++)); do
+		remaining=$((deadline - SECONDS))
+		(( remaining > 0 )) || break
+		budget=$((remaining < 600 ? remaining : 600))
+		if curl --http1.1 --fail --location --connect-timeout 20 --max-time "$budget" \
 			--continue-at - --output "$partial" "$url"; then
+			downloaded=true
 			break
 		fi
-		if [[ $attempt == 3 ]]; then
-			echo "SDK download failed after three attempts" >&2
-			exit 1
-		fi
-		sleep "$attempt"
+		(( attempt == 10 || SECONDS >= deadline )) || sleep 2
 	done
+	if [[ $downloaded != true ]]; then
+		echo "SDK download failed within the bounded retry budget" >&2
+		exit 1
+	fi
 	echo "$digest  $partial" | sha256sum -c -
 	mv "$partial" "$archive"
 	tar --zstd -xf "$archive" --strip-components=1
