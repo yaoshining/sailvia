@@ -1,5 +1,5 @@
-// Package localdns implements the host-fixture stage of managed local DNS.
-// It is intentionally not linked into the shipped Sailvia daemon.
+// Package localdns manages DNS-only loopback generations and exact records.
+// Production management uses Probe; ingress dispatch is tested in fixtures only.
 package localdns
 
 import (
@@ -49,8 +49,8 @@ type Options struct {
 }
 
 // Manager owns one state file and its private dnsmasq generations. Only one
-// manager may own these paths. Its DNS handler requires a separate ingress;
-// Fallback must not route back to that ingress.
+// manager may own these paths. Only fixtures configure a fallback for the
+// DNS handler; that fallback must not route back to the ingress.
 type Manager struct {
 	options  Options
 	reserved map[string]bool
@@ -75,9 +75,11 @@ func Open(options Options) (*Manager, error) {
 			return nil, errors.New("managed DNS requires absolute state, runtime and executable paths")
 		}
 	}
-	fallbackIP := options.Fallback.Addr()
-	if !fallbackIP.Is4() || !fallbackIP.IsLoopback() || options.Fallback.Port() < 1024 {
-		return nil, errors.New("fixture fallback must be an IPv4 loopback high port")
+	if options.Fallback.IsValid() {
+		fallbackIP := options.Fallback.Addr()
+		if !fallbackIP.Is4() || !fallbackIP.IsLoopback() || options.Fallback.Port() < 1024 {
+			return nil, errors.New("fixture fallback must be an IPv4 loopback high port")
+		}
 	}
 	for _, port := range options.Ports {
 		if port < 1024 || port == 17891 || port == 17892 || port == options.Fallback.Port() {
@@ -107,6 +109,14 @@ var hostname = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9
 
 func canonical(name string) string {
 	return strings.TrimSuffix(strings.ToLower(name), ".")
+}
+
+func validName(raw string) (string, bool) {
+	n := canonical(raw)
+	// Reject non-ASCII before canonicalization can fold it into ASCII.
+	ok := len(n) <= 253 && strings.IndexFunc(raw, func(r rune) bool { return r > unicode.MaxASCII }) < 0 &&
+		hostname.MatchString(n) && !numericName(n) && !reservedName(n)
+	return n, ok
 }
 
 func reservedName(n string) bool {
@@ -142,11 +152,8 @@ func (m *Manager) validate(enabled bool, records []Record) ([]Record, map[string
 	routes := make(map[string]netip.Addr)
 	seen := make(map[string]bool)
 	for i, r := range records {
-		n := canonical(r.Name)
-		// Reject non-ASCII before canonicalization (Unicode case folds may
-		// otherwise turn a non-ASCII character into an ASCII hostname).
-		if len(n) > 253 || strings.IndexFunc(r.Name, func(r rune) bool { return r > unicode.MaxASCII }) >= 0 ||
-			!hostname.MatchString(n) || numericName(n) || reservedName(n) || m.reserved[n] {
+		n, valid := validName(r.Name)
+		if !valid || m.reserved[n] {
 			return nil, nil, fmt.Errorf("managed DNS record %d: invalid or reserved FQDN", i+1)
 		}
 		if seen[n] {
@@ -182,6 +189,19 @@ func (m *Manager) Snapshot() Snapshot {
 	out := m.state
 	out.Records = append([]Record{}, out.Records...)
 	return out
+}
+
+// CheckRecords normalizes and validates a candidate without changing anything.
+func (m *Manager) CheckRecords(records []Record) ([]Record, error) {
+	normalized, _, err := m.validate(false, records)
+	return normalized, err
+}
+
+// Running reports whether the last committed generation's child is alive.
+func (m *Manager) Running() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.active.running()
 }
 
 // Apply validates and commits a complete replacement using compare-and-swap.

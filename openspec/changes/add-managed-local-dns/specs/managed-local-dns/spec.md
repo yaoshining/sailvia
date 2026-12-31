@@ -18,6 +18,20 @@ Sailvia SHALL 只接管启用记录的完整 FQDN；同名 A 返回已提交 IPv
 - **WHEN** 托管 `svc.lab.test` 后查询该名称以及 `other.svc.lab.test`
 - **THEN** 只有 `svc.lab.test` 命中托管记录，子域维持已有处理
 
+### Requirement: 管理面与现有权限隔离
+
+Sailvia SHALL 在现有认证授权边界管理本地 DNS，且不把本地记录或迁移数据加入通用状态、诊断日志或只读 ACL。未接入捕获的构建 SHALL 明示该限制，锁定预览版 SHALL 不启动解析器。
+
+#### Scenario: 已授权预检并单独停用
+
+- **WHEN** 管理员预检粘贴的源数据再单独停用已启用的解析器
+- **THEN** 预检不读取系统数据或改变运行；停用保留已保存记录，不更改代理、系统 DNS 或捕获
+
+#### Scenario: 预览构建与只读角色
+
+- **WHEN** 访问锁定构建，或使用没有 Sailvia 写权限的会话
+- **THEN** 不能调用记录列表、诊断、迁移或写入功能；既有角色权限保持不变
+
 ### Requirement: 原子更新与恢复
 
 Sailvia SHALL 在托管事务发布前完成记录、安全边界和 resolver 校验；失败时保留已提交快照。普通记录事务 SHALL 不执行核心重启、代理切换或接管规则更新。

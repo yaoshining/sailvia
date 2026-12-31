@@ -25,7 +25,9 @@ var methods = {
 	inspect: ['revision', 'url', 'feedId', 'name', 'schedule'], import: ['revision', 'token'],
 	refresh: ['revision', 'feedId'], editFeed: ['revision', 'feedId', 'name', 'schedule'], removeFeed: ['revision', 'feedId'],
 	saveDraft: ['revision', 'settings'], preview: ['revision', 'settings'], apply: ['revision', 'settings'],
-	disable: ['revision'], rollback: ['revision'], select: ['revision', 'node']
+	disable: ['revision'], rollback: ['revision'], select: ['revision', 'node'],
+	localDNSList: [], localDNSApply: ['change'], localDNSProbe: ['check'],
+	localDNSImportPreview: ['migration'], localDNSReplay: []
 };
 var calls = {};
 Object.keys(methods).forEach(function(name) {

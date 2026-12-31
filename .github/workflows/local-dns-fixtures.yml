@@ -3,8 +3,17 @@ name: Local DNS fixtures
 on:
   pull_request:
     paths:
-      - apps/openwrt/sailvia/localdns/**
+      - apps/openwrt/sailvia/src/internal/localdns/**
+      - apps/openwrt/sailvia/src/internal/procguard/**
+      - apps/openwrt/sailvia/src/local_dns*.go
+      - apps/openwrt/sailvia/src/main.go
+      - apps/openwrt/sailvia/src/service.go
+      - apps/openwrt/sailvia/src/go.*
+      - apps/openwrt/sailvia/files/usr/libexec/rpcd/sailvia
       - apps/openwrt/sailvia/Makefile
+      - apps/openwrt/luci-app-sailvia/**
+      - scripts/openwrt-localdns-ui-test.cjs
+      - scripts/openwrt-localdns-rpcd-fixture.sh
       - .github/workflows/local-dns-fixtures.yml
   workflow_dispatch:
 
@@ -20,7 +29,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26.x'
-          cache-dependency-path: apps/openwrt/sailvia/localdns/go.sum
+          cache-dependency-path: apps/openwrt/sailvia/src/go.sum
       - name: Set up fixture binaries (no dnsmasq system service)
         shell: bash
         run: |
@@ -37,12 +46,59 @@ jobs:
           chmod 0700 "$RUNNER_TEMP/mihomo"
           dnsmasq=$(command -v dnsmasq)
           printf 'TEST_DNSMASQ=%s\nTEST_MIHOMO=%s\n' "$dnsmasq" "$RUNNER_TEMP/mihomo" >> "$GITHUB_ENV"
+      - name: Check LuCI management and rpcd ACL declarations
+        run: node --test scripts/openwrt-localdns-ui-test.cjs
       - name: Build fixture tests with the race detector
-        working-directory: apps/openwrt/sailvia/localdns
-        run: go test -race -c -o "$RUNNER_TEMP/localdns.test" .
+        working-directory: apps/openwrt/sailvia/src
+        run: |
+          go test -race -c -o "$RUNNER_TEMP/localdns.test" ./internal/localdns
+          go test -race -c -o "$RUNNER_TEMP/localdns-rpc.test" .
       - name: Run dnsmasq and Mihomo fixtures in a loopback-only network namespace
         run: |
           sudo unshare --net -- /bin/bash -euc '
             ip link set lo up
-            exec runuser -u "$1" -- env TEST_DNSMASQ="$2" TEST_MIHOMO="$3" "$4" -test.v -test.timeout=60s
-          ' _ "$(id -un)" "$TEST_DNSMASQ" "$TEST_MIHOMO" "$RUNNER_TEMP/localdns.test"
+            runuser -u "$1" -- env TEST_DNSMASQ="$2" TEST_MIHOMO="$3" "$4/localdns.test" -test.v -test.timeout=60s
+            exec runuser -u "$1" -- env TEST_DNSMASQ="$2" "$4/localdns-rpc.test" -test.v -test.timeout=60s -test.run "^TestLocalDNS"
+          ' _ "$(id -un)" "$TEST_DNSMASQ" "$TEST_MIHOMO" "$RUNNER_TEMP"
+
+  rpcd:
+    name: OpenWrt rootfs + authenticated local DNS
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: apps/openwrt/sailvia/src/go.sum
+      - name: Build daemon and stage disposable fixture
+        working-directory: apps/openwrt/sailvia/src
+        run: |
+          fixture="$RUNNER_TEMP/localdns-rpcd"
+          mkdir -p "$fixture"
+          CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$fixture/sailvia" .
+          install -m 0755 ../files/usr/libexec/rpcd/sailvia "$fixture/rpcd-plugin"
+          install -m 0644 ../../luci-app-sailvia/root/usr/share/rpcd/acl.d/luci-app-sailvia.json "$fixture/acl.json"
+          install -m 0644 ../../../../scripts/openwrt-localdns-rpcd-fixture.sh "$fixture/check.sh"
+          umask 077
+          openssl rand -hex 12 > "$fixture/fixture-password"
+          hash=$(openssl passwd -6 -stdin < "$fixture/fixture-password")
+          {
+            printf '%s\n' 'config rpcd' ' option socket /var/run/ubus/ubus.sock' ' option timeout 45'
+            printf "config login\n option username 'fixture-reader'\n option password '%s'\n list read 'luci-app-sailvia'\n" "$hash"
+            printf "config login\n option username 'fixture-writer'\n option password '%s'\n list read 'luci-app-sailvia'\n list write 'luci-app-sailvia'\n" "$hash"
+          } > "$fixture/rpcd-config"
+          printf '%s\n' 'listen-address=127.0.0.1' 'bind-interfaces' 'no-resolv' 'no-hosts' \
+            'no-dhcp-interface=lo' 'log-facility=-' 'host-record=router.fixture.test,192.0.2.81' > "$fixture/system-dns.conf"
+      - name: Run native DNS and authenticated rpcd without an SDK or external network
+        run: |
+          fixture="$RUNNER_TEMP/localdns-rpcd"
+          image='openwrt/rootfs@sha256:9993bb60697ccc8ee2050496bce091c02780469dde84f7609d1f7ccdba4ae879'
+          timeout 90s docker pull "$image"
+          timeout 120s docker run --rm --init --network none --cap-add NET_ADMIN \
+            --env "FIXTURE_OUTSIDE_NETNS=$(readlink /proc/self/ns/net)" \
+            --env "FIXTURE_OUTSIDE_MNTNS=$(readlink /proc/self/ns/mnt)" \
+            --env "FIXTURE_PASSWORD=$(< "$fixture/fixture-password")" \
+            --mount "type=bind,src=$fixture,dst=/fixture,readonly" --entrypoint /bin/sh "$image" /fixture/check.sh

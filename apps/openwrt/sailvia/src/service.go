@@ -21,6 +21,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"sailvia/internal/procguard"
 )
 
 type failure struct {
@@ -58,6 +60,7 @@ type service struct {
 	binary     string
 	active     *engine
 	lastError  *failure
+	localDNS   *localDNSRuntime
 	transition func(*Snapshot) error
 }
 
@@ -185,7 +188,7 @@ func (s *service) launch(cfg map[string]any, dataDir string) error {
 		return errors.New("无法清理 Mihomo 控制端")
 	}
 	cmd := exec.Command(s.binary, "-d", dataDir, "-f", path)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+	procguard.Arm(cmd)
 	if err := cmd.Start(); err != nil {
 		return errors.New("无法启动 Mihomo")
 	}
