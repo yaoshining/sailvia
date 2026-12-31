@@ -24,8 +24,23 @@ esac
 
 cd "$sdk"
 if [[ ! -e feeds.conf.default ]]; then
-	curl --fail --location --retry 3 -o "$archive" "https://downloads.openwrt.org/releases/$version/targets/x86/64/$archive"
-	echo "$digest  $archive" | sha256sum -c -
+	# Large SDK downloads can lose an HTTP/2 stream late in CI. Resume only
+	# from the same official URL; a pinned digest still gates extraction.
+	url="https://downloads.openwrt.org/releases/$version/targets/x86/64/$archive"
+	partial="$archive.part"
+	for attempt in 1 2 3; do
+		if curl --http1.1 --fail --location --connect-timeout 20 --max-time 900 \
+			--continue-at - --output "$partial" "$url"; then
+			break
+		fi
+		if [[ $attempt == 3 ]]; then
+			echo "SDK download failed after three attempts" >&2
+			exit 1
+		fi
+		sleep "$attempt"
+	done
+	echo "$digest  $partial" | sha256sum -c -
+	mv "$partial" "$archive"
 	tar --zstd -xf "$archive" --strip-components=1
 	rm "$archive"
 fi
