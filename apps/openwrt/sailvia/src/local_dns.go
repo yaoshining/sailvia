@@ -27,7 +27,6 @@ func localDNSOptions(stateDir, runDir string) localdns.Options {
 	return localdns.Options{
 		StatePath: filepath.Join(stateDir, localDNSStore), RuntimeDir: runDir,
 		Dnsmasq: "/usr/sbin/dnsmasq", Ports: [2]uint16{15385, 15386},
-		// No Fallback or ingress: this stage exposes only authenticated probes.
 	}
 }
 
@@ -42,6 +41,7 @@ type localDNSView struct {
 	localdns.Snapshot
 	Available bool   `json:"available"`
 	Running   bool   `json:"running"`
+	Captured  bool   `json:"captured"`
 	Problem   string `json:"problem,omitempty"`
 }
 
@@ -168,14 +168,22 @@ func (s *service) handleLocalDNS(ctx context.Context, method string, in localDNS
 	if r == nil {
 		return nil, errors.New("本地 DNS 状态不可用。")
 	}
-	// Check the current existing settings before the mutation, without
-	// keeping the core mutex while DNS processes or files are changed.
+	// When attached, serialize record writes against core preflight/apply
+	// so both directions see committed settings. Packet dispatch takes neither lock.
 	var reserved localDNSReservations
-	var coreStateUnreadable bool
-	if method == "localDNSApply" || method == "localDNSImportPreview" {
+	var coreStateUnreadable, captured bool
+	checkSettings := method == "localDNSApply" || method == "localDNSImportPreview"
+	if s.captureDNS || checkSettings {
 		s.mu.Lock()
-		reserved, coreStateUnreadable = localDNSReserved(s.state), s.readOnly
-		s.mu.Unlock()
+		captured = s.dnsIngress != nil
+		if checkSettings {
+			reserved, coreStateUnreadable = localDNSReserved(s.state), s.readOnly || s.stopping
+		}
+		if s.captureDNS && method == "localDNSApply" {
+			defer s.mu.Unlock()
+		} else {
+			s.mu.Unlock()
+		}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -186,8 +194,13 @@ func (s *service) handleLocalDNS(ctx context.Context, method string, in localDNS
 		(in.Migration != nil) != (method == "localDNSImportPreview") {
 		return nil, errors.New("本地 DNS 请求格式无效。")
 	}
+	view := func() localDNSView {
+		out := r.view()
+		out.Captured = captured
+		return out
+	}
 	if method == "localDNSList" {
-		return r.view(), nil
+		return view(), nil
 	}
 	if r.manager == nil {
 		return nil, errors.New(r.problem)
@@ -214,7 +227,7 @@ func (s *service) handleLocalDNS(ctx context.Context, method string, in localDNS
 			return nil, errors.New(localDNSError + " 未应用本次修改。")
 		}
 		r.problem = ""
-		return r.view(), nil
+		return view(), nil
 	case "localDNSProbe":
 		answer, err := r.manager.Probe(ctx, strings.TrimSpace(in.Check.Name), in.Check.Kind, in.Check.Transport)
 		if err != nil {
@@ -238,7 +251,7 @@ func (s *service) handleLocalDNS(ctx context.Context, method string, in localDNS
 		if err := r.replay(ctx); err != nil {
 			return nil, err
 		}
-		return r.view(), nil
+		return view(), nil
 	default:
 		return nil, errors.New("本地 DNS 操作无效。")
 	}
@@ -354,6 +367,15 @@ func (s *service) startLocalDNS(ctx context.Context, stateDir string) {
 		s.localDNS = &localDNSRuntime{problem: "独立解析器的运行目录不是私有目录。"}
 		return
 	}
-	s.localDNS = newLocalDNS(localDNSOptions(stateDir, dir))
+	opts := localDNSOptions(stateDir, dir)
+	if s.captureDNS {
+		opts.Fallback = dnsCoreFallback
+	}
+	s.localDNS = newLocalDNS(opts)
+	if s.captureDNS && s.localDNS.manager != nil {
+		// Read ownership even if the worker can't start. It can recover on
+		// a later replay without sending managed A lookups to the core.
+		_ = s.localDNS.replay(ctx)
+	}
 	go s.localDNS.supervise(ctx, 10*time.Second)
 }

@@ -1,5 +1,5 @@
 // Package localdns manages DNS-only loopback generations and exact records.
-// Production management uses Probe; ingress dispatch is tested in fixtures only.
+// Private management uses Probe; optional captured ingress uses ServeDNS.
 package localdns
 
 import (
@@ -49,8 +49,8 @@ type Options struct {
 }
 
 // Manager owns one state file and its private dnsmasq generations. Only one
-// manager may own these paths. Only fixtures configure a fallback for the
-// DNS handler; that fallback must not route back to the ingress.
+// manager may own these paths. The optional fallback is the original DNS
+// backend on a separate IPv4 loopback port, never the captured ingress.
 type Manager struct {
 	options  Options
 	reserved map[string]bool
@@ -77,8 +77,9 @@ func Open(options Options) (*Manager, error) {
 	}
 	if options.Fallback.IsValid() {
 		fallbackIP := options.Fallback.Addr()
-		if !fallbackIP.Is4() || !fallbackIP.IsLoopback() || options.Fallback.Port() < 1024 {
-			return nil, errors.New("fixture fallback must be an IPv4 loopback high port")
+		port := options.Fallback.Port()
+		if !fallbackIP.Is4() || !fallbackIP.IsLoopback() || port < 1024 || port == 17891 || port == 17892 {
+			return nil, errors.New("fallback must be a separate IPv4 loopback high port")
 		}
 	}
 	for _, port := range options.Ports {

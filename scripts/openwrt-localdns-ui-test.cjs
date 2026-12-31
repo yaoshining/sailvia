@@ -79,9 +79,9 @@ test('editor previews a paste without saving, guards revision, and disables inde
 		throw new Error('unexpected fixture request');
 	} };
 	const card = panel(app);
-	assert.match(card.textContent, /未接入 LAN 接管/);
 	assert.equal(calls.length, 0);
 	await button(card, '读取记录').attrs.click();
+	assert.match(card.textContent, /未接入 LAN 接管/);
 	field(card, '导入记录').attrs.input({ target: { value: 'new.fixture.test=192.168.1.31' } });
 	await button(card, '预检并加入草稿').attrs.click();
 	assert.equal(calls.at(-1).method, 'localDNSImportPreview');
@@ -94,5 +94,14 @@ test('editor previews a paste without saving, guards revision, and disables inde
 	await button(card, '停用解析器 · 保留已保存记录').attrs.click();
 	assert.deepEqual(calls.at(-1), { method: 'localDNSApply', args: [{ revision: 5, enabled: false, records: [original] }] });
 	assert.equal(app.status.revision, 99);
+	assert.match(card.textContent, /已停用/);
+});
+
+test('editor distinguishes attached capture from whether records are enabled', async () => {
+	const card = panel({ canWrite: true, status: {}, request: async () => ({
+		available: true, captured: true, running: false, enabled: false, records: [], revision: 2
+	}) });
+	await button(card, '读取记录').attrs.click();
+	assert.match(card.textContent, /已接入所选 IPv4 客户端/);
 	assert.match(card.textContent, /已停用/);
 });

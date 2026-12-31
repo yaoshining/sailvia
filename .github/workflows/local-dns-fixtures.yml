@@ -8,12 +8,15 @@ on:
       - apps/openwrt/sailvia/src/local_dns*.go
       - apps/openwrt/sailvia/src/main.go
       - apps/openwrt/sailvia/src/service.go
+      - apps/openwrt/sailvia/src/network.go
+      - apps/openwrt/sailvia/src/fw3*.go
       - apps/openwrt/sailvia/src/go.*
       - apps/openwrt/sailvia/files/usr/libexec/rpcd/sailvia
       - apps/openwrt/sailvia/Makefile
       - apps/openwrt/luci-app-sailvia/**
       - scripts/openwrt-localdns-ui-test.cjs
       - scripts/openwrt-localdns-rpcd-fixture.sh
+      - scripts/openwrt-localdns-capture-fixture.sh
       - .github/workflows/local-dns-fixtures.yml
   workflow_dispatch:
 
@@ -60,6 +63,47 @@ jobs:
             runuser -u "$1" -- env TEST_DNSMASQ="$2" TEST_MIHOMO="$3" "$4/localdns.test" -test.v -test.timeout=60s
             exec runuser -u "$1" -- env TEST_DNSMASQ="$2" "$4/localdns-rpc.test" -test.v -test.timeout=60s -test.run "^TestLocalDNS"
           ' _ "$(id -un)" "$TEST_DNSMASQ" "$TEST_MIHOMO" "$RUNNER_TEMP"
+
+  capture:
+    name: Captured LAN DNS (${{ matrix.backend }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [fw3, fw4]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: apps/openwrt/sailvia/src/go.sum
+      - name: Stage test binaries (without the OpenWrt SDK or system dnsmasq service)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dnsmasq-base iproute2 nftables iptables conntrack
+          makefile=apps/openwrt/sailvia/Makefile
+          version=$(awk -F ':=' '/^MIHOMO_VERSION:=/{print $2}' "$makefile")
+          checksum=$(awk -F ':=' '/^define Download\/mihomo$/{found=1} found && /HASH:=/{print $2; exit}' "$makefile")
+          asset="mihomo-linux-amd64-v1-v${version}.gz"
+          curl --fail --silent --show-error --location --retry 2 --max-time 90 \
+            "https://github.com/MetaCubeX/mihomo/releases/download/v${version}/${asset}" -o "$RUNNER_TEMP/$asset"
+          printf '%s  %s\n' "$checksum" "$RUNNER_TEMP/$asset" | sha256sum --check
+          gzip -dc "$RUNNER_TEMP/$asset" > "$RUNNER_TEMP/mihomo"
+          chmod 0700 "$RUNNER_TEMP/mihomo"
+          printf 'TEST_DNSMASQ=%s\nTEST_MIHOMO=%s\n' "$(command -v dnsmasq)" "$RUNNER_TEMP/mihomo" >> "$GITHUB_ENV"
+          (cd apps/openwrt/sailvia/src && go test -c -o "$RUNNER_TEMP/localdns-capture.test" .)
+      - name: Exercise native rules and real Mihomo with a separately namespaced LAN client
+        env:
+          BACKEND: ${{ matrix.backend }}
+        run: |
+          sudo env SVCAP_BACKEND="$BACKEND" TEST_DNSMASQ="$TEST_DNSMASQ" TEST_MIHOMO="$TEST_MIHOMO" \
+            SVCAP_OUTSIDE_NET="$(readlink /proc/self/ns/net)" SVCAP_OUTSIDE_MNT="$(readlink /proc/self/ns/mnt)" \
+            SVCAP_OUTSIDE_PID="$(readlink /proc/self/ns/pid)" \
+            unshare --net --mount --pid --fork --mount-proc --propagation private \
+            /bin/bash scripts/openwrt-localdns-capture-fixture.sh "$RUNNER_TEMP/localdns-capture.test"
 
   rpcd:
     name: OpenWrt rootfs + authenticated local DNS

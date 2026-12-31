@@ -5,15 +5,15 @@ import (
 	"errors"
 	"net"
 	"strings"
+	"time"
 
 	"github.com/miekg/dns"
 )
 
-// ServeDNS is the fixture dispatch point for a TCP/UDP DNS listener. It
-// doesn't bind ingress itself or manipulate firewall/core configuration.
+// ServeDNS dispatches a validated single-question DNS request. Binding and
+// enforcing the capture scope are the caller's responsibility.
 func (m *Manager) ServeDNS(w dns.ResponseWriter, q *dns.Msg) {
-	// Catch accidental self-forwarding in fixtures even if the caller
-	// supplied an ingress that was not known at Open time.
+	// Reject a listener accidentally configured on its own fallback.
 	if w.LocalAddr().String() == m.options.Fallback.String() {
 		_ = w.WriteMsg(new(dns.Msg).SetRcode(q, dns.RcodeServerFailure))
 		return
@@ -83,7 +83,9 @@ func (m *Manager) resolveRequest(ctx context.Context, network string, q *dns.Msg
 		if !allowFallback || !m.options.Fallback.IsValid() {
 			return response(dns.RcodeRefused)
 		}
-		r, err := exchange(ctx, network, m.options.Fallback.String(), q)
+		// The core can legitimately wait on a remote DoH/selected exit;
+		// the private dnsmasq health deadline is too short for that path.
+		r, err := exchangeTimeout(ctx, network, m.options.Fallback.String(), q, 8*time.Second)
 		if err != nil {
 			return response(dns.RcodeServerFailure)
 		}
