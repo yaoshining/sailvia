@@ -2,6 +2,9 @@ name: OpenWrt packages
 
 on:
   pull_request:
+    # Run the heavyweight SDK matrix for integration PRs, not stacked
+    # feature PRs. Focused fixtures can still run on those branch bases.
+    branches: [main]
     paths:
       - apps/openwrt/**
       - shared/**

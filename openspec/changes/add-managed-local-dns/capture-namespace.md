@@ -17,4 +17,4 @@
 
 ## 本地运行状态
 
-预检在 Darwin/x86_64 明确停住：没有可执行的 Linux namespace/VM 工具和可用的专用 OpenWrt rootfs。没有迁用任何现有私有 VM 或连接另一台机器。只能运行 Go/JS 和真实独立 loopback 进程。**fw3/fw4/E20C 捕获、live rpcd 权限、Linux root 子进程退出行为全部待验**。
+预检在 Darwin/x86_64 明确停住：没有可执行的 Linux namespace/VM 工具和可用的专用 OpenWrt rootfs。没有迁用任何现有私有 VM 或连接另一台机器。本机只能运行 Go/JS 与独立 loopback 进程。另有 SDK-free 的 stock OpenWrt x86_64 Linux CI fixture（见 [verification.md](verification.md)），从真实 uhttpd 验证 ACL 与 daemon 异常退出，结果单独记录；它不接线 LAN 捕获。**真实 fw3/fw4/E20C 捕获、设备安装和 DHCP/RA 数据面仍待验**。
