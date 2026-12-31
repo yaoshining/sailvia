@@ -1,9 +1,9 @@
 ## 1. 隔离基础
 
-- [ ] 1.1 从独立 `origin/main` 基线写 OpenSpec 和验证计划。
-- [ ] 1.2 实现受限记录快照、DNS-only 进程及 TCP/UDP 代际预检。
-- [ ] 1.3 实现精确查询派发、默认关闭、事务保留和重放。
-- [ ] 1.4 在 host fixture 验证真实 dnsmasq、失败路径和 pinned Mihomo 对照；加入轻量测试入口。
+- [x] 1.1 从独立 `origin/main` 基线写 OpenSpec 和验证计划。
+- [x] 1.2 实现受限记录快照、DNS-only 进程及 TCP/UDP 代际预检。
+- [x] 1.3 实现精确查询派发、默认关闭、事务保留和重放。
+- [x] 1.4 在 host fixture 验证真实 dnsmasq、失败路径和 pinned Mihomo 对照；加入轻量测试入口。
 
 ## 2. 后续接线和产品验收（不在本 Draft）
 

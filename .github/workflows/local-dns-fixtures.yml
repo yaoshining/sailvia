@@ -1,0 +1,48 @@
+name: Local DNS fixtures
+
+on:
+  pull_request:
+    paths:
+      - apps/openwrt/sailvia/localdns/**
+      - apps/openwrt/sailvia/Makefile
+      - .github/workflows/local-dns-fixtures.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  loopback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: apps/openwrt/sailvia/localdns/go.sum
+      - name: Set up fixture binaries (no dnsmasq system service)
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dnsmasq-base
+          makefile=apps/openwrt/sailvia/Makefile
+          version=$(awk -F ':=' '/^MIHOMO_VERSION:=/{print $2}' "$makefile")
+          checksum=$(awk -F ':=' '/^define Download\/mihomo$/{found=1} found && /HASH:=/{print $2; exit}' "$makefile")
+          asset="mihomo-linux-amd64-v1-v${version}.gz"
+          curl --fail --silent --show-error --location --retry 2 --max-time 90 \
+            "https://github.com/MetaCubeX/mihomo/releases/download/v${version}/${asset}" -o "$RUNNER_TEMP/$asset"
+          printf '%s  %s\n' "$checksum" "$RUNNER_TEMP/$asset" | sha256sum --check
+          gzip -dc "$RUNNER_TEMP/$asset" > "$RUNNER_TEMP/mihomo"
+          chmod 0700 "$RUNNER_TEMP/mihomo"
+          dnsmasq=$(command -v dnsmasq)
+          printf 'TEST_DNSMASQ=%s\nTEST_MIHOMO=%s\n' "$dnsmasq" "$RUNNER_TEMP/mihomo" >> "$GITHUB_ENV"
+      - name: Build fixture tests with the race detector
+        working-directory: apps/openwrt/sailvia/localdns
+        run: go test -race -c -o "$RUNNER_TEMP/localdns.test" .
+      - name: Run dnsmasq and Mihomo fixtures in a loopback-only network namespace
+        run: |
+          sudo unshare --net -- /bin/bash -euc '
+            ip link set lo up
+            exec runuser -u "$1" -- env TEST_DNSMASQ="$2" TEST_MIHOMO="$3" "$4" -test.v -test.timeout=60s
+          ' _ "$(id -un)" "$TEST_DNSMASQ" "$TEST_MIHOMO" "$RUNNER_TEMP/localdns.test"
