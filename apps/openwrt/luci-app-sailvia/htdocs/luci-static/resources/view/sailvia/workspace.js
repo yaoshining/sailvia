@@ -24,7 +24,7 @@ var methods = {
 	status: [], diagnostics: [], connections: [],
 	inspect: ['revision', 'url', 'feedId', 'name', 'schedule'], import: ['revision', 'token'],
 	refresh: ['revision', 'feedId'], editFeed: ['revision', 'feedId', 'name', 'schedule'], removeFeed: ['revision', 'feedId'],
-	saveDraft: ['revision', 'settings'], preview: ['revision', 'settings'], apply: ['revision', 'settings'],
+	saveDraft: ['revision', 'settings'], preview: ['revision', 'settings'], apply: ['revision', 'settings', 'token'],
 	disable: ['revision'], rollback: ['revision'], select: ['revision', 'node']
 };
 var calls = {};

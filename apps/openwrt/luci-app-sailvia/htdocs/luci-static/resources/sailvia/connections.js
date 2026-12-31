@@ -60,6 +60,10 @@ function drawer(app, rows, index, show) {
 
 function update(app) {
 	const root = app.connectionCard;
+	const plan = app.status.privatePlan;
+	app.privateConnectionNote.replaceChildren();
+	if (plan && app.status.enabled) app.privateConnectionNote.append(w.notice('info', 'Tailscale 私网 · ' + plan.peers.length + ' 个设备地址',
+		'这条路径由系统内核转发，不出现在 Mihomo 连接列表。'));
 	const active = document.activeElement;
 	const focusKey = root.contains(active) && active.dataset.focusKey;
 	const all = app.feed.rows, filters = app.filters;
@@ -118,7 +122,8 @@ function render(app) {
 					box('sv-picker', icon('navigation', 16), app.exitPicker),
 					box('sv-between', app.filterCount, btn('清除筛选', () => app.clearFilters(), 'sv-plain sv-blue')))),
 			app.connectionList, app.connectionFoot));
-	app.content.replaceChildren(app.connectionCard);
+	app.privateConnectionNote = box('');
+	app.content.replaceChildren(app.privateConnectionNote, app.connectionCard);
 	update(app);
 }
 

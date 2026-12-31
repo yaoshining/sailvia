@@ -6,6 +6,7 @@ on:
       - apps/openwrt/**
       - shared/**
       - scripts/openwrt-*.sh
+      - scripts/openwrt-private-preview.test.cjs
       - .github/workflows/openwrt.yml
   workflow_dispatch:
 
@@ -16,7 +17,7 @@ jobs:
   openwrt:
     name: OpenWrt x86/64 (${{ matrix.format }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -72,7 +73,7 @@ jobs:
       - name: Install host tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y binutils squashfs-tools
+          sudo apt-get install -y binutils squashfs-tools iproute2 iptables python3
       - uses: docker/setup-qemu-action@v3
         with:
           platforms: arm64
@@ -83,6 +84,26 @@ jobs:
       - name: Test the preview capture lock and the rpcd envelope
         working-directory: apps/openwrt/sailvia/src
         run: go test -race -v -run '^Test(VisualPreviewRejectsCaptureEvenWithSavedState|RPCRequestEnvelope|Feed.*|Native.*|Legacy.*|AdvancedRouting|RouterScopeRuleIsolation|DNSOptionSafety|FW3PolicyCoexistence|CaptureRouteDump)$' ./...
+      - name: Verify LuCI private preview confirmation and rpcd signature
+        run: node --test scripts/openwrt-private-preview.test.cjs
+      - name: Verify private routing in an isolated Linux network namespace
+        working-directory: apps/openwrt/sailvia/src
+        run: |
+          go test -v -run '^TestPrivateTunnel' ./...
+          go test -c -o "$RUNNER_TEMP/sailvia-private.test"
+          sudo unshare -n sh -ec '
+            sysctl -w net.ipv4.ip_forward=1
+            SAILVIA_TEST_PRIVATE_NETNS=1 exec "$1" -test.v -test.run "^TestPrivateTunnelKernelPolicy$"
+          ' sh "$RUNNER_TEMP/sailvia-private.test"
+          legacy="$RUNNER_TEMP/sailvia-legacy"
+          mkdir -p "$legacy"
+          for suffix in '' -save -restore; do
+            ln -s "$(command -v iptables-legacy$suffix)" "$legacy/iptables$suffix"
+          done
+          sudo unshare -n sh -ec '
+            export PATH="$2:$PATH"
+            SAILVIA_TEST_PRIVATE_NETNS=1 exec "$1" -test.v -test.run "^TestPrivateTunnelKernelFirewall$"
+          ' sh "$RUNNER_TEMP/sailvia-private.test" "$legacy"
       - name: Verify native opkg and rpcd in the official E20C image
         run: |
           root="$RUNNER_TEMP/e20c-root"

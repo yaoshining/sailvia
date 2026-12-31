@@ -55,12 +55,19 @@ function confirm(app, data) {
 			box('sv-stack', notice('ok', '配置校验与接管冲突预检通过'),
 				notice('info', '加载配置与健康检查', '等待服务返回最终结果，请勿重复提交。'))
 		]);
-		app.perform('apply', [current.revision, next]);
+		app.perform('apply', [current.revision, next, data.privateToken || '']);
 	}, 'sv-primary', 'power');
 	submit.disabled = !!app.status.conflict || !!app.statusError;
 	modal(locked ? '配置预览' : first ? '首次启用与配置应用' : '应用前预览', [
 		el('strong', {}, locked ? '测试设备 · 仅预览' : next.router ? '接管测试设备和路由器本机' : '只接管这台设备'),
 		device(app, next.device, locked ? badge('仅预览', 'neutral') : badge('待接管')),
+		data.privatePlan && box('sv-stack',
+			notice('info', 'Tailscale 私网 · ' + data.privatePlan.peers.length + ' 个设备地址',
+				'来源：' + data.privatePlan.sources.join('、') + '。此范围仅用于 Tailscale，不扩大代理或 DNS 接管。'),
+			next.downstream && data.privatePlan.sources.length === 1 && notice('warn', '没有发现经该路由器转发的下级子网',
+				'有 NAT 时可按路由器 IP 匹配；没有 NAT 时，请确认 iStoreOS 已有经该设备返回子网的路由。'),
+			el('details', {}, el('summary', {}, '查看设备地址（含此前已确认的地址）'),
+				el('p', {}, data.privatePlan.peers.map(peer => peer.replace(/\/32$/, '')).join('、')))),
 		next.router && notice('warn', '路由器本机的 IPv4 TCP / UDP 也会分流', '路由器自身 DNS、局域网连接与入站服务的回复保持原路径。'),
 		next.openaiQuic && notice('info', '所选来源的 UDP/443 将进入 Mihomo', '仅识别成功的 OpenAI QUIC 使用现有 OpenAI 出口，其余直连。若选择的是 NAT 网关，其下设备共用此例外。'),
 		box('sv-between', el('strong', {}, '待应用配置 v' + data.revision), badge('校验通过', 'ok')),
@@ -360,6 +367,13 @@ function render(app) {
 	} });
 	openaiQuic.checked = !!app.draft.openaiQuic;
 	openaiQuic.disabled = !app.canWrite || (!app.status.protocolRules && !openaiQuic.checked);
+	const deviceType = w.select([['host', '普通设备'], ['router', '下级路由器']],
+		app.draft.downstream ? 'router' : 'host', ev => {
+			if (ev.target.value === 'router') app.draft.downstream = true;
+			else delete app.draft.downstream;
+			app.dirty = true;
+		}, '来源设备类型');
+	deviceType.disabled = !app.canWrite;
 	const reset = btn('撤销更改', () => {
 		app.resetDraft();
 		app.note('');
@@ -370,6 +384,8 @@ function render(app) {
 		box('sv-pad', box('sv-flex', title('接管范围'), app.captureCount), el('p', {}, '默认不接管任何设备。首次启用时，请先选一台设备测试。')),
 		box('sv-host sv-host-header', el('span', {}), '来源设备', '源 IP', '当前状态'),
 		app.deviceList, box('sv-pad sv-stack', w.field('测试设备 IPv4', app.deviceInput),
+			app.status.privateTunnel && box('sv-stack', w.field('来源设备类型', deviceType),
+				el('p', {}, '下级路由器：仅对 Tailscale 私网路径，从 iStoreOS 已有路由中识别下级子网。')),
 			el('label', { class: 'sv-flex' }, router, '同时接管路由器本机 IPv4'),
 			offerOpenAIQUIC && box('sv-stack', el('label', { class: 'sv-flex' }, openaiQuic, 'OpenAI QUIC 分流'),
 				el('p', {}, '仅对所选 IPv4 来源生效。需要启用适用的 OpenAI 代理规则；其他 UDP/443 经 Mihomo 后仍直连。')),

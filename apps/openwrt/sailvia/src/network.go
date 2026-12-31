@@ -38,6 +38,7 @@ type scope struct {
 	device     string
 	iface      string
 	subnets    []string
+	private    *privatePlan
 }
 
 var interfaceName = regexp.MustCompile("^[a-zA-Z0-9_.-]{1,15}$")
@@ -229,7 +230,20 @@ func checkConflicts(ownCorePID int, lan *scope) error {
 			return err
 		}
 	}
-	return checkPolicyRules(string(rules), owned, firewallBackend == "fw3", lan)
+	policy := string(rules)
+	if firewallBackend == "fw3" {
+		paths, err := readPrivateRules(privateMarker)
+		if err != nil {
+			return err
+		}
+		if paths != nil || lan != nil && lan.private != nil {
+			policy, _, err = privatePolicyRules(policy, paths)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return checkPolicyRules(policy, owned, firewallBackend == "fw3", lan)
 }
 
 func guardRules() string {
@@ -300,7 +314,7 @@ func checkPolicyRules(rules string, owned, legacy bool, lan *scope) error {
 				if err != nil {
 					return fmt.Errorf("无法确认 IPv4 策略路由优先级 %d 的标记", prio)
 				}
-				if val&mask&0x60000000 != 0 {
+				if val&mask&0x60000000 != 0 || lan != nil && lan.private != nil && mask&privateMarkBits != 0 {
 					return fmt.Errorf("IPv4 策略路由优先级 %d 使用了 Sailvia 保留标记", prio)
 				}
 			}

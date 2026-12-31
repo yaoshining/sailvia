@@ -78,6 +78,8 @@ function changeRows(current, draft, tests = []) {
 			el('span', {}, before || '—'), icon('arrow-right', 14), el('strong', {}, after || '—')));
 	}
 	add('设备', current.device, draft.device);
+	add('设备类型', current.downstream ? '下级路由器' : '普通设备', draft.downstream ? '下级路由器' : '普通设备');
+	add('Tailscale 私网', current.tailscale ? '自动识别设备' : '关闭', draft.tailscale ? '自动识别设备' : '关闭');
 	add('出口', current.selected, draft.selected);
 	add('默认策略', label(current.default, tests), label(draft.default, tests));
 	add('路由器本机', current.router ? '接管' : '不接管', draft.router ? '接管' : '不接管');
@@ -420,10 +422,20 @@ function render(app) {
 		fallback.append(el('label', { class: 'sv-flex' }, radio, text));
 	}
 	const current = app.status.activeRevision;
+	const tailscale = el('input', { type: 'checkbox', change: ev => {
+		if (ev.target.checked) app.draft.tailscale = true;
+		else delete app.draft.tailscale;
+		markDirty();
+	} });
+	tailscale.checked = !!app.draft.tailscale;
+	tailscale.disabled = readonly;
+	const privatePath = app.status.privateTunnel && box('sv-pad sv-stack',
+		el('label', { class: 'sv-flex' }, tailscale, '允许接管范围访问 Tailscale 设备'),
+		el('p', {}, '自动识别 Tailscale IPv4 设备，无需填写目标 IP。预览时核对范围；已识别目标失去隧道路由时不走普通出口。'));
 	const left = box('sv-card', box('sv-between sv-pad sv-rule-head',
 		box('', title('分流规则', grouped ? groups.length + ' 组' : items.length),
 			el('p', {}, grouped ? '共 ' + items.length + ' 条匹配，命中第一条后停止。' : '从上到下匹配，命中第一条后停止。')),
-		box('sv-flex', search, add)), list, fallback,
+		box('sv-flex', search, add)), list, privatePath, fallback,
 		box('sv-between sv-actions sv-footer', box('sv-flex', icon('file-check-2', 17, 'sv-green'),
 			current ? '当前配置 v' + current + ' · 已启用 ' + (app.status.settings.rules || []).filter(r => r.enabled).length + ' 条' : '尚未应用配置'),
 			box('sv-actions', discard, save)));

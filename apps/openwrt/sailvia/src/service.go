@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,20 +46,28 @@ type subscriptionPreview struct {
 	expires      time.Time
 }
 
+type privatePreview struct {
+	snapshot *Snapshot
+	token    string
+}
+
 type service struct {
-	stopping   bool
-	readOnly   bool
-	fetching   bool
-	pending    *subscriptionPreview
-	mu         sync.Mutex
-	state      State
-	statePath  string
-	coreSocket string
-	dir        string
-	binary     string
-	active     *engine
-	lastError  *failure
-	transition func(*Snapshot) error
+	stopping       bool
+	readOnly       bool
+	restoring      bool
+	fetching       bool
+	pending        *subscriptionPreview
+	privatePreview *privatePreview
+	privateRuntime *privateRuntime
+	mu             sync.Mutex
+	state          State
+	statePath      string
+	coreSocket     string
+	dir            string
+	binary         string
+	active         *engine
+	lastError      *failure
+	transition     func(*Snapshot) error
 }
 
 func unixClient(path string) *http.Client {
@@ -243,10 +252,7 @@ func ownsListeners(pid int) bool {
 
 type preflightError struct{ error }
 
-func (s *service) stopRuntime() error {
-	if buildMode != "full" {
-		return nil
-	}
+func (s *service) stopCore() {
 	if e := s.active; e != nil {
 		_ = e.cmd.Process.Signal(syscall.SIGTERM)
 		select {
@@ -259,6 +265,21 @@ func (s *service) stopRuntime() error {
 	}
 	_ = os.Remove(s.coreSocket)
 	_ = os.Remove(filepath.Join(s.dir, "core.json"))
+}
+
+func (s *service) stopRuntime() error {
+	if buildMode != "full" {
+		return nil
+	}
+	s.privateRuntime = nil
+	var closeErr error
+	if firewallBackend == "fw3" {
+		closeErr = closePrivatePolicy(privateMarker)
+	}
+	s.stopCore()
+	if closeErr != nil {
+		return closeErr
+	}
 	return cleanupNetwork()
 }
 
@@ -270,6 +291,33 @@ func (s *service) preflight(snapshot *Snapshot) (map[string]any, scope, error) {
 	lan.ports = snapshot.Settings.Ports
 	lan.openAIQUIC = snapshot.Settings.OpenAIQUIC
 	lan.router = snapshot.Settings.Router
+	if snapshot.Settings.Tailscale {
+		if !privateTunnelSupported() {
+			return nil, scope{}, errors.New("此构建不支持 Tailscale 私网路径")
+		}
+		if (s.restoring || snapshot.Revision <= s.state.Revision) && snapshot.Private != nil {
+			lan.private = snapshot.Private
+			if lan.private.LAN != lan.iface || !slices.Contains(lan.private.Sources, lan.device+"/32") {
+				return nil, scope{}, errors.New("LAN 接口或设备已变化，请重新预览私网路径")
+			}
+		} else {
+			var remembered *privatePlan
+			if active := s.state.Active; s.state.Enabled && active != nil && active.Settings.Tailscale &&
+				active.Settings.Device == snapshot.Settings.Device {
+				remembered = active.Private
+			}
+			lan.private, err = inspectPrivatePlan(lan, snapshot.Settings.Downstream, remembered)
+			if err != nil {
+				return nil, scope{}, err
+			}
+			if snapshot.Private != nil && !samePrivatePlan(snapshot.Private, lan.private) {
+				return nil, scope{}, errors.New("下级子网或 Tailscale 设备已变化，请重新预览配置")
+			}
+		}
+		if _, err := lan.private.rules(); err != nil {
+			return nil, scope{}, err
+		}
+	}
 	if err := lan.ports.validate(); err != nil {
 		return nil, scope{}, err
 	}
@@ -289,11 +337,23 @@ func (s *service) preflight(snapshot *Snapshot) (map[string]any, scope, error) {
 
 func (s *service) switchRuntime(snapshot *Snapshot) error {
 	if snapshot == nil {
-		return s.stopRuntime()
+		if err := s.stopRuntime(); err != nil || firewallBackend != "fw3" {
+			return err
+		}
+		return removePrivatePolicy(privateMarker)
 	}
 	cfg, lan, err := s.preflight(snapshot)
 	if err != nil {
 		return preflightError{err}
+	}
+	rules, err := lan.private.rules()
+	if err != nil {
+		return preflightError{err}
+	}
+	if lan.private != nil {
+		if err := stagePrivatePolicy(privateMarker, rules); err != nil {
+			return err
+		}
 	}
 	if err := s.stopRuntime(); err != nil {
 		return err
@@ -314,9 +374,43 @@ func (s *service) switchRuntime(snapshot *Snapshot) error {
 		return err
 	}
 	if firewallBackend == "fw3" {
-		s.active.legacyRules, err = legacyFingerprint(lan.router)
+		dumps, err := legacyDumps()
+		if err != nil {
+			return err
+		}
+		s.active.legacyRules, err = legacyFingerprint(dumps, lan.router)
+		if err != nil {
+			return err
+		}
+		var runtime *privateRuntime
+		if lan.private != nil {
+			expected, err := privateFingerprints(dumps["iptables"])
+			if err != nil {
+				return err
+			}
+			if err := legacyPrivateResources(dumps["iptables"], true); err != nil {
+				return err
+			}
+			if err := legacyScopeConflict(dumps["iptables"], lan, true); err != nil {
+				return err
+			}
+			if err := openPrivatePolicy(privateMarker, rules); err != nil {
+				return err
+			}
+			runtime = &privateRuntime{
+				lan: lan, downstream: snapshot.Settings.Downstream, rules: rules,
+				expected: expected, firewall: privateFirewallDigest(dumps["iptables"]),
+			}
+		}
+		if err := finishPrivatePolicy(privateMarker, rules); err != nil {
+			return err
+		}
+		s.privateRuntime = runtime
 	} else if lan.router {
 		s.active.legacyRules, err = nftFingerprint()
+	}
+	if err == nil {
+		snapshot.Private = lan.private
 	}
 	return err
 }
@@ -335,11 +429,22 @@ func (s *service) save(state State) error {
 }
 
 func (s *service) recoverRuntime(old *Snapshot, cause error) error {
-	if err := s.transition(old); err == nil {
+	s.restoring = true
+	err := s.transition(old)
+	s.restoring = false
+	if err == nil {
 		if old == nil {
 			return fmt.Errorf("%w，已退出接管", cause)
 		}
 		return fmt.Errorf("%w，已恢复配置 v%d", cause, old.Revision)
+	}
+	if old != nil && old.Settings.Tailscale {
+		// Keep the required policy and saved intent when the proxy cannot
+		// be restored. An explicit disable can remove the policy later.
+		if err := s.stopRuntime(); err != nil {
+			return fmt.Errorf("%w，上一配置恢复失败，清理代理失败；请检查私网策略", cause)
+		}
+		return fmt.Errorf("%w，上一配置恢复失败，已停止代理；私网策略未主动撤销", cause)
 	}
 	cleanupErr := s.transition(nil)
 	disabled := s.state
