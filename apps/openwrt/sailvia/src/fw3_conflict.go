@@ -1,9 +1,11 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -123,7 +125,7 @@ func restrictPorts(ports, other []portInterval, negate bool) []portInterval {
 }
 
 type legacyPacket struct {
-	device          netip.Addr
+	source          netip.Prefix
 	iface, proto    string
 	router, reverse bool
 	ports           []portInterval
@@ -158,11 +160,15 @@ func (p legacyPacket) narrow(match []string) legacyPacket {
 		case "-s", "--source", "-d", "--destination":
 			i++
 			src := opt == "-s" || opt == "--source"
-			if !p.router && p.device.IsValid() && src != p.reverse {
-				if cidr, err := netip.ParsePrefix(v); err == nil {
-					known, equal = true, cidr.Contains(p.device)
-				} else if addr, err := netip.ParseAddr(v); err == nil {
-					known, equal = true, addr == p.device
+			if !p.router && p.source.IsValid() && src != p.reverse {
+				if cidr, ok := routePrefix(v); ok {
+					// Narrow conservatively: discard the packet only when the
+					// selector excludes the entire delegated source prefix.
+					if not {
+						known, equal = true, cidr.Bits() <= p.source.Bits() && cidr.Contains(p.source.Addr())
+					} else {
+						known, equal = true, cidr.Overlaps(p.source)
+					}
 				}
 			}
 		case "-i", "--in-interface", "-o", "--out-interface":
@@ -189,10 +195,16 @@ func (p legacyPacket) narrow(match []string) legacyPacket {
 }
 
 func legacyReservedMark(r legacyRule) bool {
-	if r.target != "MARK" && r.target != "CONNMARK" {
+	return (r.target == "MARK" || r.target == "CONNMARK") && legacyMarkWriter(r, 0x60000000)
+}
+
+func legacyMarkWriter(r legacyRule, bits uint64) bool {
+	if r.target == "HMARK" || r.target == "SET" && slices.Contains(r.args, "--map-mark") {
+		return true
+	}
+	if r.target != "MARK" && r.target != "CONNMARK" && r.target != "TPROXY" {
 		return false
 	}
-	bits := uint64(0x60000000)
 	for i, opt := range r.args {
 		switch opt {
 		case "--restore-mark", "--save-mark":
@@ -212,7 +224,7 @@ func legacyReservedMark(r legacyRule) bool {
 				}
 			}
 			return masks < 2
-		case "--set-mark", "--set-xmark", "--and-mark", "--or-mark", "--xor-mark":
+		case "--set-mark", "--set-xmark", "--and-mark", "--or-mark", "--xor-mark", "--tproxy-mark":
 			if i+1 == len(r.args) {
 				return true
 			}
@@ -240,14 +252,80 @@ func legacyReservedMark(r legacyRule) bool {
 	return true
 }
 
+// The ingress token and conntrack zone are namespace-wide resources. Check
+// all IPv4 tables/chains, not merely the selected ingress or protocol.
+func legacyPrivateResources(dump string, owned bool) error {
+	for table, chains := range legacyGraph(dump) {
+		for chain, rules := range chains {
+			if owned && (table == "raw" && chain == privateIngress.name || table == "nat" && chain == privateSNAT.name || table == "filter" && chain == privateGuard.name) {
+				// checkLegacy has already verified the marker, tag and exact jump.
+				continue
+			}
+			for _, r := range rules {
+				if legacyMarkWriter(r, privateMarkBits) || r.target == "FLOWOFFLOAD" {
+					return errors.New("fw3 私网入口标记与外部规则或流量卸载冲突")
+				}
+				for i := 0; i+1 < len(r.match); i++ {
+					switch r.match[i] {
+					case "--comment", "--log-prefix":
+						i++
+					case "--mark":
+						_, mask, masked := strings.Cut(r.match[i+1], "/")
+						value, err := strconv.ParseUint(mask, 0, 32)
+						if !masked || err != nil || value&privateMarkBits != 0 {
+							return errors.New("fw3 外部规则匹配 Sailvia 私网保留标记")
+						}
+						i++
+					}
+				}
+				if r.target != "CT" {
+					continue
+				}
+				for i, arg := range r.args {
+					if arg == "--zone" || arg == "--zone-orig" || arg == "--zone-reply" {
+						if i+1 == len(r.args) {
+							return errors.New("无法确认 fw3 conntrack 区域")
+						}
+						id, err := strconv.ParseUint(r.args[i+1], 0, 16)
+						if err != nil || strconv.FormatUint(id, 10) == privateZone {
+							return errors.New("fw3 conntrack 区域与私网保留区域冲突")
+						}
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // Walk only chains reachable from the hooks that can intercept this ingress.
 // Unknown matches are treated as potentially matching, never as exclusions.
 func legacyScopeConflict(dump string, lan scope, owned bool) error {
 	graph := legacyGraph(dump)
+	source, _ := routePrefix(lan.device)
+	if err := legacySourceConflict(graph, lan, source, owned); err != nil {
+		return err
+	}
+	if lan.private != nil {
+		lan.router = false
+		for _, raw := range lan.private.Sources {
+			p, _ := routePrefix(raw)
+			if p != source {
+				if err := legacySourceConflict(graph, lan, p, owned); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func legacySourceConflict(graph map[string]map[string][]legacyRule, lan scope, source netip.Prefix, owned bool) error {
 	for _, check := range []struct {
 		table, hook     string
 		router, reverse bool
 	}{
+		{"raw", "PREROUTING", false, false},
 		{"mangle", "PREROUTING", false, false}, {"nat", "PREROUTING", false, false},
 		{"filter", "FORWARD", false, false}, {"filter", "FORWARD", false, true},
 		{"mangle", "OUTPUT", true, false}, {"nat", "OUTPUT", true, false},
@@ -256,15 +334,22 @@ func legacyScopeConflict(dump string, lan scope, owned bool) error {
 			continue
 		}
 		chains := graph[check.table]
-		dev, _ := netip.ParseAddr(lan.device)
-		for _, proto := range []string{"tcp", "udp"} {
-			p := legacyPacket{device: dev, iface: lan.iface, proto: proto, router: check.router, reverse: check.reverse, ports: []portInterval{{0, 65535}}}
-			if proto == "tcp" && lan.ports.TCP != "" {
+		protos := []string{"tcp", "udp"}
+		private := lan.private != nil && !check.router
+		if check.table == "raw" && !private {
+			continue
+		}
+		if private {
+			protos = append(protos, "icmp", "other")
+		}
+		for _, proto := range protos {
+			p := legacyPacket{source: source, iface: lan.iface, proto: proto, router: check.router, reverse: check.reverse, ports: []portInterval{{0, 65535}}}
+			if !private && proto == "tcp" && lan.ports.TCP != "" {
 				if scopePorts, ok := legacyPorts(lan.ports.TCP); ok {
 					p.ports = scopePorts
 				}
 			}
-			if ports := lan.udpBypass(check.router); proto == "udp" && ports != "" {
+			if ports := lan.udpBypass(check.router); !private && proto == "udp" && ports != "" {
 				if bypass, ok := legacyPorts(ports); ok {
 					p.ports = restrictPorts(p.ports, bypass, true)
 				}
@@ -285,7 +370,7 @@ func legacyScopeConflict(dump string, lan scope, owned bool) error {
 					if budget < 0 {
 						return fmt.Errorf("无法确认 fw3 %s/%s 的链引用", check.table, check.hook)
 					}
-					if owned && (r.target == "SVL_TPROXY" || r.target == "SVL_DNS" || r.target == "SVL_OUTPUT" || r.target == "SVL_INPUT") {
+					if owned && (r.target == "SVL_TPROXY" || r.target == "SVL_DNS" || r.target == "SVL_OUTPUT" || r.target == "SVL_INPUT" || r.target == privateGuard.name || check.table == "raw" && r.target == privateIngress.name) {
 						continue
 					}
 					next := packet.narrow(r.match)
@@ -293,7 +378,10 @@ func legacyScopeConflict(dump string, lan scope, owned bool) error {
 						continue
 					}
 					conflict := r.target == "TPROXY" || r.target == "REDIRECT" || r.target == "FLOWOFFLOAD" || legacyReservedMark(r)
-					if r.target == "DNAT" && len(restrictPorts(next.ports, []portInterval{{53, 53}}, false)) > 0 {
+					if check.table == "raw" && (r.target == "CT" || r.target == "NOTRACK") {
+						conflict = true
+					}
+					if r.target == "DNAT" && (private || len(restrictPorts(next.ports, []portInterval{{53, 53}}, false)) > 0) {
 						conflict = true
 					}
 					if conflict {

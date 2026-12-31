@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,39 +37,47 @@ type input struct {
 }
 
 type status struct {
-	Feeds            []feedView `json:"feeds"`
-	NodeFeeds        []string   `json:"nodeFeeds"`
-	Tests            []testView `json:"tests"`
-	HasDraft         bool       `json:"hasDraft"`
-	Draft            *Settings  `json:"draft,omitempty"`
-	Backend          string     `json:"backend"`
-	CaptureAvailable bool       `json:"captureAvailable"`
-	ProtocolRules    bool       `json:"protocolRules"`
-	PreferredNode    string     `json:"preferredNode"`
-	Enabled          bool       `json:"enabled"`
-	Running          bool       `json:"running"`
-	Revision         uint64     `json:"revision"`
-	ActiveRevision   uint64     `json:"activeRevision"`
-	PreviousRevision uint64     `json:"previousRevision"`
-	Settings         Settings   `json:"settings"`
-	Nodes            []string   `json:"nodes"`
-	Imported         bool       `json:"imported"`
-	Refreshed        *time.Time `json:"refreshed"`
-	Started          *time.Time `json:"started"`
-	Version          string     `json:"version"`
-	Conflict         string     `json:"conflict"`
-	LastError        *failure   `json:"lastError"`
+	Feeds            []feedView   `json:"feeds"`
+	NodeFeeds        []string     `json:"nodeFeeds"`
+	Tests            []testView   `json:"tests"`
+	HasDraft         bool         `json:"hasDraft"`
+	Draft            *Settings    `json:"draft,omitempty"`
+	Backend          string       `json:"backend"`
+	PrivateTunnel    bool         `json:"privateTunnel"`
+	TailscalePresent bool         `json:"tailscalePresent"`
+	PrivatePlan      *privatePlan `json:"privatePlan,omitempty"`
+	CaptureAvailable bool         `json:"captureAvailable"`
+	ProtocolRules    bool         `json:"protocolRules"`
+	PreferredNode    string       `json:"preferredNode"`
+	Enabled          bool         `json:"enabled"`
+	Running          bool         `json:"running"`
+	Revision         uint64       `json:"revision"`
+	ActiveRevision   uint64       `json:"activeRevision"`
+	PreviousRevision uint64       `json:"previousRevision"`
+	Settings         Settings     `json:"settings"`
+	Nodes            []string     `json:"nodes"`
+	Imported         bool         `json:"imported"`
+	Refreshed        *time.Time   `json:"refreshed"`
+	Started          *time.Time   `json:"started"`
+	Version          string       `json:"version"`
+	Conflict         string       `json:"conflict"`
+	LastError        *failure     `json:"lastError"`
 }
 
 func (s *service) getStatus(diagnostics bool) status {
 	view := status{
 		Backend:          firewallBackend,
+		PrivateTunnel:    privateTunnelSupported(),
 		CaptureAvailable: buildMode == "full",
 		ProtocolRules:    supportsProtocolRules(),
 		Enabled:          buildMode == "full" && s.state.Enabled, Running: s.active != nil,
 		Revision: s.state.Revision, Settings: Settings{Default: "direct", Rules: []Rule{}},
 		Nodes: nodeNames(s.state.Subscription.Nodes), Imported: len(s.state.Feeds) > 0 || len(s.state.Subscription.Nodes) > 0,
 		Feeds: []feedView{}, Tests: []testView{}, LastError: s.lastError,
+	}
+	if view.PrivateTunnel {
+		iface, err := net.InterfaceByName(tailscaleDevice)
+		view.TailscalePresent = err == nil && iface.Flags&net.FlagUp != 0
 	}
 	s.state.describeFeeds(&view)
 	if s.state.Draft != nil {
@@ -88,6 +97,9 @@ func (s *service) getStatus(diagnostics bool) status {
 	}
 	if s.state.Active != nil {
 		view.Settings = s.state.Active.Settings
+		if s.state.Enabled {
+			view.PrivatePlan = s.state.Active.Private
+		}
 		view.ActiveRevision = s.state.Active.Revision
 	}
 	if s.state.Previous != nil {
@@ -214,9 +226,11 @@ func (s *service) handle(method string, in input) (any, error) {
 			break
 		}
 		if method == "preview" {
+			s.privatePreview = nil
 			var err error
+			var lan scope
 			if buildMode == "full" {
-				_, _, err = s.preflight(candidate)
+				_, lan, err = s.preflight(candidate)
 			} else if !validDevice(candidate.Settings.Device) {
 				err = errors.New("请填写一台测试设备的 IPv4 地址")
 			} else {
@@ -225,7 +239,24 @@ func (s *service) handle(method string, in input) (any, error) {
 			if err != nil {
 				return nil, s.record("应用前校验", err)
 			}
-			return map[string]any{"current": s.getStatus(false), "proposed": in.Settings, "revision": next.Revision}, nil
+			data := map[string]any{"current": s.getStatus(false), "proposed": in.Settings, "revision": next.Revision, "privatePlan": lan.private}
+			if lan.private != nil {
+				candidate.Private = lan.private
+				// Multiple previews can share a revision but show different plans.
+				token := rand.Text()
+				s.privatePreview = &privatePreview{snapshot: candidate, token: token}
+				data["privateToken"] = token
+			}
+			return data, nil
+		}
+		if candidate.Settings.Tailscale {
+			p := s.privatePreview
+			if p == nil || in.Token != p.token || p.snapshot.Revision != next.Revision ||
+				p.snapshot.Settings.Device != candidate.Settings.Device || p.snapshot.Settings.Downstream != candidate.Settings.Downstream {
+				return nil, errors.New("请先预览 Tailscale 私网范围")
+			}
+			candidate.Private = p.snapshot.Private
+			s.privatePreview = nil
 		}
 		next.Previous, next.Active, next.Enabled = next.Active, candidate, true
 		next.Draft = nil
@@ -444,43 +475,74 @@ func (s *service) supervise(ctx context.Context) {
 		case <-ticker.C:
 		}
 		s.mu.Lock()
-		if s.active != nil {
-			var reason error
-			select {
-			case <-s.active.done:
-				reason = errors.New("Mihomo 已退出")
-			default:
-				router := s.state.Active != nil && s.state.Active.Settings.Router
-				if firewallBackend == "fw3" || router {
-					var fingerprint [32]byte
-					var err error
-					if firewallBackend == "fw3" {
-						fingerprint, err = legacyFingerprint(router)
-					} else {
-						fingerprint, err = nftFingerprint()
-					}
-					if err != nil {
-						reason = err
-					} else if fingerprint != s.active.legacyRules {
-						reason = errors.New("接管或端口保护规则已变更")
-					}
-				}
-			}
-			if reason != nil {
-				next := s.state
-				next.Enabled = false
-				next.Revision++
-				stopErr := s.stopRuntime()
-				saveErr := s.save(next)
-				if stopErr != nil || saveErr != nil {
-					s.record("运行监控", fmt.Errorf("%w，清理接管或保存状态失败", reason))
-				} else {
-					s.record("运行监控", fmt.Errorf("%w，已停止接管", reason))
-				}
-			}
-		}
+		s.checkRuntime()
 		s.mu.Unlock()
 	}
+}
+
+// The private plane is independent of core listeners. Never auto-restart
+// capture on a firewall reload, but keep monitoring approved private rules.
+func (s *service) checkRuntime() {
+	var dumps map[string]string
+	var dumpErr error
+	if firewallBackend == "fw3" && (s.active != nil || s.privateRuntime != nil) {
+		dumps, dumpErr = legacyDumps()
+	}
+	if s.active != nil {
+		if reason := s.checkCoreRuntime(dumps, dumpErr); reason != nil {
+			next := s.state
+			keepPrivate := next.Enabled && next.Active != nil && next.Active.Settings.Tailscale
+			next.Enabled = keepPrivate
+			next.Revision++
+			var stopErr error
+			if keepPrivate && s.privateRuntime != nil {
+				s.stopCore()
+				stopErr = cleanupLegacyCapture(true)
+			} else {
+				stopErr = s.stopRuntime()
+			}
+			saveErr := s.save(next)
+			if stopErr != nil || saveErr != nil {
+				s.record("运行监控", fmt.Errorf("%w，清理接管或保存状态失败", reason))
+			} else if keepPrivate {
+				s.record("运行监控", fmt.Errorf("%w，已停止代理；私网路径单独监控，请重新应用以恢复代理", reason))
+			} else {
+				s.record("运行监控", fmt.Errorf("%w，已停止接管", reason))
+			}
+		}
+	}
+	if p := s.privateRuntime; p != nil && s.state.Enabled {
+		if err := p.reconcile(dumps["iptables"], dumpErr); err != nil {
+			s.record("私网恢复", err)
+		} else if s.lastError != nil && s.lastError.Stage == "私网恢复" {
+			s.lastError = nil
+		}
+	}
+}
+
+func (s *service) checkCoreRuntime(dumps map[string]string, dumpErr error) error {
+	select {
+	case <-s.active.done:
+		return errors.New("Mihomo 已退出")
+	default:
+	}
+	router := s.state.Active != nil && s.state.Active.Settings.Router
+	var fingerprint [32]byte
+	var err error
+	if firewallBackend == "fw3" {
+		if dumpErr != nil {
+			return dumpErr
+		}
+		fingerprint, err = legacyFingerprint(dumps, router)
+	} else if router {
+		fingerprint, err = nftFingerprint()
+	} else {
+		return nil
+	}
+	if err == nil && fingerprint != s.active.legacyRules {
+		return errors.New("接管或端口保护规则已变更")
+	}
+	return err
 }
 
 func serve() error {
@@ -501,14 +563,19 @@ func serve() error {
 	s := &service{dir: runDir, statePath: filepath.Join(stateDir, "state.json"), coreSocket: filepath.Join(runDir, "mihomo.sock"), binary: core}
 	s.transition = s.switchRuntime
 	if buildMode == "full" {
-		if err := cleanupNetwork(); err != nil {
+		if err := s.stopRuntime(); err != nil {
 			s.record("启动清理", err)
 		}
 	}
 	if state, err := readState(s.statePath); err == nil {
 		s.state = state
 		if buildMode == "full" && state.Enabled && state.Active != nil {
-			if err := s.transition(state.Active); err != nil {
+			s.restoring = true
+			err := s.transition(state.Active)
+			s.restoring = false
+			if err != nil && state.Active.Settings.Tailscale {
+				s.record("启动私网路径", errors.Join(err, s.stopRuntime()))
+			} else if err != nil {
 				cause := s.recoverRuntime(nil, err)
 				disabled := s.state
 				disabled.Enabled = false
@@ -581,7 +648,17 @@ func main() {
 		if buildMode != "full" {
 			return
 		}
-		if err := cleanupNetwork(); err != nil {
+		var err error
+		if firewallBackend == "fw3" {
+			err = closePrivatePolicy(privateMarker)
+		}
+		if err == nil {
+			err = cleanupNetwork()
+		}
+		if err == nil && firewallBackend == "fw3" {
+			err = removePrivatePolicy(privateMarker)
+		}
+		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

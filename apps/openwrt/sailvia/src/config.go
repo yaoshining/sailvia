@@ -71,6 +71,8 @@ type Settings struct {
 	OpenAIQUIC bool         `json:"openaiQuic,omitempty"`
 	SystemGeo  bool         `json:"systemGeo,omitempty"`
 	Device     string       `json:"device"`
+	Tailscale  bool         `json:"tailscale,omitempty"`
+	Downstream bool         `json:"downstream,omitempty"`
 	Default    string       `json:"default"`
 	Rules      []Rule       `json:"rules"`
 	Selected   string       `json:"selected"`
@@ -88,6 +90,7 @@ type Snapshot struct {
 	Settings Settings
 	Nodes    []map[string]any
 	Tests    []SpeedGroup `json:",omitempty"`
+	Private  *privatePlan `json:",omitempty"`
 }
 
 type State struct {
@@ -212,6 +215,9 @@ func compileConfig(snapshot *Snapshot, geoDir, controller string) (map[string]an
 	settings, nodes := snapshot.Settings, snapshot.Nodes
 	if err := settings.Ports.validate(); err != nil {
 		return nil, err
+	}
+	if (settings.Tailscale || settings.Downstream) && (!privateTunnelSupported() || !validDevice(settings.Device)) {
+		return nil, errors.New("Tailscale 私网试用需要 fw3 接管构建和一个 IPv4 来源设备")
 	}
 	if settings.OpenAIQUIC && (!supportsProtocolRules() || !validDevice(settings.Device) || !settings.Ports.bypassesUDP443()) {
 		return nil, errors.New("OpenAI QUIC 分流需要支持应用协议识别的核心、测试设备 IPv4 和现有 UDP/443 旁路")

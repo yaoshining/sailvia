@@ -260,7 +260,12 @@ function render(app) {
 		box('sv-pad sv-stack sv-group-note',
 			box('sv-flex', icon('shield-check', 17, 'sv-green'), el('strong', {}, '订阅只提供节点')),
 			el('p', {}, '导入或刷新订阅，不会更改本地规则、接管范围或控制端设置。')));
-	app.content.replaceChildren(header, box('sv-sub-layout', groups, nodes.panel));
+	const tunnel = state.privateTunnel && box('sv-card sv-pad', title('外部隧道'),
+		box('sv-between', el('strong', {}, 'Tailscale · tailscale0'),
+			state.tailscalePresent ? badge('接口已启用', 'ok') : badge('接口未就绪', 'warn')),
+		el('p', {}, '在 iStoreOS 管理客户端及登录。接口就绪不代表远端可达；应用前会校验目标路由。'),
+		w.link('rules', '配置私网路径'));
+	app.content.replaceChildren(header, box('sv-sub-layout', box('sv-stack', groups, tunnel), nodes.panel));
 }
 
 return baseclass.extend({ render });
