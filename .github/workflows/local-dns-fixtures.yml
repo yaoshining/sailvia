@@ -3,8 +3,16 @@ name: Local DNS fixtures
 on:
   pull_request:
     paths:
-      - apps/openwrt/sailvia/localdns/**
+      - apps/openwrt/sailvia/src/internal/localdns/**
+      - apps/openwrt/sailvia/src/internal/procguard/**
+      - apps/openwrt/sailvia/src/local_dns*.go
+      - apps/openwrt/sailvia/src/main.go
+      - apps/openwrt/sailvia/src/service.go
+      - apps/openwrt/sailvia/src/go.*
+      - apps/openwrt/sailvia/files/usr/libexec/rpcd/sailvia
       - apps/openwrt/sailvia/Makefile
+      - apps/openwrt/luci-app-sailvia/**
+      - scripts/openwrt-localdns-ui-test.cjs
       - .github/workflows/local-dns-fixtures.yml
   workflow_dispatch:
 
@@ -20,7 +28,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26.x'
-          cache-dependency-path: apps/openwrt/sailvia/localdns/go.sum
+          cache-dependency-path: apps/openwrt/sailvia/src/go.sum
       - name: Set up fixture binaries (no dnsmasq system service)
         shell: bash
         run: |
@@ -37,12 +45,17 @@ jobs:
           chmod 0700 "$RUNNER_TEMP/mihomo"
           dnsmasq=$(command -v dnsmasq)
           printf 'TEST_DNSMASQ=%s\nTEST_MIHOMO=%s\n' "$dnsmasq" "$RUNNER_TEMP/mihomo" >> "$GITHUB_ENV"
+      - name: Check LuCI management and rpcd ACL declarations
+        run: node --test scripts/openwrt-localdns-ui-test.cjs
       - name: Build fixture tests with the race detector
-        working-directory: apps/openwrt/sailvia/localdns
-        run: go test -race -c -o "$RUNNER_TEMP/localdns.test" .
+        working-directory: apps/openwrt/sailvia/src
+        run: |
+          go test -race -c -o "$RUNNER_TEMP/localdns.test" ./internal/localdns
+          go test -race -c -o "$RUNNER_TEMP/localdns-rpc.test" .
       - name: Run dnsmasq and Mihomo fixtures in a loopback-only network namespace
         run: |
           sudo unshare --net -- /bin/bash -euc '
             ip link set lo up
-            exec runuser -u "$1" -- env TEST_DNSMASQ="$2" TEST_MIHOMO="$3" "$4" -test.v -test.timeout=60s
-          ' _ "$(id -un)" "$TEST_DNSMASQ" "$TEST_MIHOMO" "$RUNNER_TEMP/localdns.test"
+            runuser -u "$1" -- env TEST_DNSMASQ="$2" TEST_MIHOMO="$3" "$4/localdns.test" -test.v -test.timeout=60s
+            exec runuser -u "$1" -- env TEST_DNSMASQ="$2" "$4/localdns-rpc.test" -test.v -test.timeout=60s -test.run "^TestLocalDNS"
+          ' _ "$(id -un)" "$TEST_DNSMASQ" "$TEST_MIHOMO" "$RUNNER_TEMP"

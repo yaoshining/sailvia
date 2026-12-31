@@ -3,6 +3,7 @@
 'require ui';
 'require sailvia.widgets as w';
 'require sailvia.rules as rules';
+'require sailvia.localdns as localdns';
 
 const { box, el, btn, title, notice, icon, badge, stamp, clock, modal } = w;
 const cancel = () => btn('取消', () => ui.hideModal());
@@ -377,7 +378,7 @@ function render(app) {
 		box('sv-between sv-footer', el('small', {}, '确认前不会更改接管范围'), box('sv-actions', reset, app.previewButton)));
 	app.recovery = box('sv-card sv-pad sv-stack sv-recovery');
 	app.diagnostics = box('sv-stack');
-	app.content.replaceChildren(box('sv-settings', box('sv-stack', scope, dnsEditor(app), app.recovery), app.diagnostics));
+	app.content.replaceChildren(box('sv-settings', box('sv-stack', scope, dnsEditor(app), localdns.panel(app), app.recovery), app.diagnostics));
 	update(app);
 }
 

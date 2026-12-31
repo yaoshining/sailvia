@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/miekg/dns"
+
+	"sailvia/internal/procguard"
 )
 
 const queryTimeout = 400 * time.Millisecond
@@ -137,7 +139,18 @@ func (m *Manager) prepare(ctx context.Context, enabled bool, routes map[string]n
 	}
 	// No resolv.conf, system daemon scripts, syslog, or PID file. Wait only
 	// on the process we started; never signal based on a file or port PID.
-	cmd := exec.Command(m.options.Dnsmasq, append(args, "--keep-in-foreground")...)
+	// Pass the private configuration on stdin so an unprivileged process
+	// never needs access to the daemon's private directory or its state.
+	input, err := os.Open(conf)
+	if err != nil {
+		return nil, err
+	}
+	defer input.Close()
+	cmd := exec.Command(m.options.Dnsmasq, "--conf-file=-", "--pid-file", "--keep-in-foreground")
+	cmd.Stdin = input
+	if err := procguard.ArmDNSWorker(cmd); err != nil {
+		return nil, err
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start dnsmasq: %w", err)
 	}

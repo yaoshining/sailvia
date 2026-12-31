@@ -414,15 +414,17 @@ type result struct {
 func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	method := strings.TrimPrefix(r.URL.Path, "/")
+	if isLocalDNSMethod(method) {
+		s.serveLocalDNS(w, r, method)
+		return
+	}
 	// LuCI sends this metadata through the rpcd exec plugin. rpcd enforces
 	// the ACL, so only the application parameters reach the service.
 	var request struct {
 		input
 		RPCSession json.RawMessage `json:"ubus_rpc_session"`
 	}
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<10))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&request); (err != nil && err != io.EOF) || (err == nil && decoder.Decode(new(any)) != io.EOF) {
+	if !decodeRPCRequest(w, r, &request) {
 		_ = json.NewEncoder(w).Encode(result{Error: "请求格式无效"})
 		return
 	}
@@ -432,6 +434,13 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		out.Error = err.Error()
 	}
 	_ = json.NewEncoder(w).Encode(out)
+}
+
+func decodeRPCRequest(w http.ResponseWriter, r *http.Request, out any) bool {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<10))
+	decoder.DisallowUnknownFields()
+	err := decoder.Decode(out)
+	return err == io.EOF || (err == nil && decoder.Decode(new(any)) == io.EOF)
 }
 
 func (s *service) supervise(ctx context.Context) {
@@ -535,6 +544,7 @@ func serve() error {
 		_ = s.stopRuntime()
 		return err
 	}
+	s.startLocalDNS(ctx, stateDir)
 	server := &http.Server{Handler: s, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 48 * time.Second}
 	go s.supervise(ctx)
 	if buildMode == "full" {
@@ -542,8 +552,12 @@ func serve() error {
 	}
 	go func() { <-ctx.Done(); _ = server.Close() }()
 	err = server.Serve(listener)
+	stop()
 	s.mu.Lock()
 	s.stopping = true
+	s.mu.Unlock()
+	s.localDNS.close()
+	s.mu.Lock()
 	stopErr := s.stopRuntime()
 	s.mu.Unlock()
 	if !errors.Is(err, http.ErrServerClosed) && err != nil {
