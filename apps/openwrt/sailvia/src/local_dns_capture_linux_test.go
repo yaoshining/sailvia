@@ -73,8 +73,12 @@ func TestCapturedLocalDNSClient(t *testing.T) {
 	if network == "tcp" {
 		addr = &net.TCPAddr{IP: net.ParseIP(source)}
 	}
-	c := dns.Client{Net: network, Timeout: 1400 * time.Millisecond, Dialer: &net.Dialer{LocalAddr: addr}}
-	r, _, err := c.Exchange(new(dns.Msg).SetQuestion(name, dns.StringToType[typ]), target)
+	// miekg/dns does not apply Client.Timeout to a supplied net.Dialer.
+	// An absolute deadline bounds both a dropped TCP SYN and the DNS read.
+	ctx, cancel := context.WithTimeout(context.Background(), 1400*time.Millisecond)
+	defer cancel()
+	c := dns.Client{Net: network, Dialer: &net.Dialer{LocalAddr: addr}}
+	r, _, err := c.ExchangeContext(ctx, new(dns.Msg).SetQuestion(name, dns.StringToType[typ]), target)
 	if err != nil {
 		fmt.Println("NO-REPLY")
 		return
@@ -159,7 +163,9 @@ func TestCapturedLocalDNSFlow(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 85*time.Second)
 	defer cancel()
 	query := func(network, source, dest, name, typ string) (string, error) {
-		out, err := client(ctx, strings.Join([]string{network, source, dest, name, typ}, " ")).CombinedOutput()
+		probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		out, err := client(probeCtx, strings.Join([]string{network, source, dest, name, typ}, " ")).CombinedOutput()
 		if err != nil {
 			return "", fmt.Errorf("client query: %w: %s", err, out)
 		}
@@ -305,6 +311,7 @@ func TestCapturedLocalDNSFlow(t *testing.T) {
 	assertQuery(captureClientIP, captureRouterIP+":17892", captureName, "A", "NO-REPLY")
 	assertQuery("192.168.81.3", system, captureName, "A", "192.0.2.83")
 	assertQuery(captureClientIP, system, captureName, "A", capturePublicIP)
+	t.Log("both protocols captured with module off; direct dispatcher access blocked and unselected system DNS unchanged")
 	before := serviceHits.Load()
 	coreJSON, _ := os.ReadFile(filepath.Join(dir, "core.json"))
 	routes, err := command("", "ip", "-4", "rule", "show")
