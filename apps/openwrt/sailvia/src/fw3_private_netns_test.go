@@ -19,28 +19,40 @@ func TestPrivateTunnelKernelFirewall(t *testing.T) {
 	if os.Getenv("SAILVIA_TEST_PRIVATE_NETNS") != "1" {
 		t.Skip("requires disposable Linux network namespaces and iptables-legacy")
 	}
-	run := func(name string, args ...string) string {
-		t.Helper()
+	query := func(name string, args ...string) (string, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
+		return strings.TrimSpace(string(out)), err
+	}
+	run := func(name string, args ...string) string {
+		t.Helper()
+		out, err := query(name, args...)
 		if err != nil {
 			t.Fatalf("%s %v: %v (%s)", name, args, err, out)
 		}
-		return strings.TrimSpace(string(out))
+		return out
 	}
 	if links := run("ip", "-o", "link", "show"); !strings.HasPrefix(links, "1: lo:") || strings.Contains(links, "\n") ||
 		run("ip", "-4", "route", "show", "table", "main") != "" {
 		t.Fatal("refusing to run outside an empty outer network namespace")
 	}
-	if !strings.Contains(run("iptables", "-V"), "(legacy)") {
-		t.Fatal("the test requires iptables-legacy; select it through a temporary PATH")
+	version := run("iptables", "-V")
+	if !strings.Contains(version, "(legacy)") {
+		t.Fatalf("select iptables-legacy through a temporary PATH; got %s", version)
 	}
-	run("sysctl", "-qw", "net.ipv4.ip_forward=1", "net.ipv4.conf.all.rp_filter=0", "net.ipv4.conf.default.rp_filter=0")
-	launch := func(name string, args ...string) (*bufio.Scanner, func()) {
+	t.Log(version)
+	run("sysctl", "-qw", "net.ipv4.ip_forward=1", "net.ipv4.conf.default.forwarding=1",
+		"net.ipv4.conf.all.rp_filter=0", "net.ipv4.conf.default.rp_filter=0")
+	launch := func(name string, args ...string) (*bufio.Scanner, func(), func()) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		cmd := exec.CommandContext(ctx, name, args...)
+		stdin, err := cmd.StdinPipe()
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
 			cancel()
@@ -51,8 +63,10 @@ func TestPrivateTunnelKernelFirewall(t *testing.T) {
 			cancel()
 			t.Fatal(err)
 		}
-		return bufio.NewScanner(stdout), func() {
+		start := func() { _ = stdin.Close() } // EOF starts the receive deadline.
+		return bufio.NewScanner(stdout), start, func() {
 			defer cancel()
+			start()
 			if err := cmd.Wait(); err != nil {
 				t.Errorf("%s %v: %v", name, args, err)
 			}
@@ -105,6 +119,18 @@ func TestPrivateTunnelKernelFirewall(t *testing.T) {
 	inIP(wanNS, "addr", "add", peer+"/32", "dev", "edge")
 	inIP(lanNS, "route", "add", "default", "via", "192.168.100.1")
 	inIP(guestNS, "route", "add", "default", "via", "198.51.100.1")
+	// Unlike the SNAT source, unmodified LAN sources are off-link at both
+	// sinks. Give them a reverse FIB path, including under inherited rp_filter.
+	inIP(tailNS, "route", "add", "192.168.100.0/24", "via", masq, "dev", "edge")
+	inIP(wanNS, "route", "add", "192.168.100.0/24", "via", "203.0.113.1", "dev", "edge")
+	if got := run("sysctl", "-n", "net.ipv4.ip_forward", "net.ipv4.conf.all.rp_filter"); got != "1\n0" {
+		t.Fatalf("router fixture needs ip_forward=1 and all.rp_filter=0; got %q", got)
+	}
+	for _, iface := range []string{"br-lan", "br-guest", tailscaleDevice, "wan-test"} {
+		if got := run("sysctl", "-n", "net.ipv4.conf."+iface+".forwarding", "net.ipv4.conf."+iface+".rp_filter"); got != "1\n0" {
+			t.Fatalf("router fixture %s needs forwarding=1 and rp_filter=0; got %q", iface, got)
+		}
+	}
 	run("ip", "route", "add", "default", "via", "203.0.113.2", "dev", "wan-test")
 	run("ip", "route", "add", "192.168.3.0/24", "via", selected, "dev", "br-lan")
 	run("ip", "route", "add", "100.64.0.0/10", "dev", tailscaleDevice, "src", masq, "table", "52")
@@ -116,6 +142,111 @@ func TestPrivateTunnelKernelFirewall(t *testing.T) {
 	run("iptables", "-N", "OTHER_FORWARD")
 	run("iptables", "-A", "FORWARD", "-j", "OTHER_FORWARD")
 	run("iptables", "-A", "OTHER_FORWARD", "-j", "RETURN")
+	const sentinel = "-A OTHER_FORWARD -j RETURN"
+	if !strings.Contains(run("iptables-save"), sentinel) {
+		t.Fatal("iptables-save did not see the legacy fixture chain; check the test PATH")
+	}
+
+	const receiver = `import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind((sys.argv[1], 43001))
+print('ready', flush=True)
+sys.stdin.read()
+s.settimeout(2.0)
+try:
+    data, remote = s.recvfrom(2048)
+    if data != sys.argv[3].encode():
+        raise SystemExit(f'unexpected datagram: {data!r}, want {sys.argv[3]!r}')
+    if sys.argv[2] == 'true':
+        s.sendto(data, remote)
+    print(remote[0], flush=True)
+except TimeoutError:
+    print('-', flush=True)`
+	const sender = `import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind((sys.argv[1], int(sys.argv[3])))
+s.settimeout(2.0)
+payload = sys.argv[5].encode()
+s.sendto(payload, (sys.argv[2], 43001))
+if sys.argv[4] == 'true':
+    reply = s.recvfrom(2048)
+    if reply != (payload, (sys.argv[2], 43001)):
+        raise SystemExit(f'unexpected echo: {reply!r}')`
+	diagnose := func(from, src string) {
+		t.Helper()
+		log := func(label, name string, args ...string) {
+			out, err := query(name, args...)
+			t.Logf("%s (%v):\n%s", label, err, out)
+		}
+		in := func(label, pid, name string, args ...string) {
+			log(label, "nsenter", append([]string{"-t", pid, "-n", name}, args...)...)
+		}
+		ingress := "br-lan"
+		if from == guestNS {
+			ingress = "br-guest"
+		}
+		in("sender address", from, "ip", "-br", "-4", "addr", "show", "dev", "edge")
+		in("sender FIB", from, "ip", "-4", "route", "get", peer, "from", src)
+		log("router links", "ip", "-s", "link", "show")
+		log("router neighbors", "ip", "-4", "neigh", "show")
+		log("router RPDB", "ip", "-4", "rule", "show")
+		log("router FIB (unmarked)", "ip", "-4", "route", "get", peer, "from", src, "iif", ingress)
+		log("router FIB (marked)", "ip", "-4", "route", "get", peer, "from", src, "iif", ingress, "mark", privateMark)
+		log("legacy rule counters", "iptables-save", "-c")
+		for _, sink := range []struct{ name, pid string }{{"tail", tailNS}, {"WAN", wanNS}} {
+			in(sink.name+" address", sink.pid, "ip", "-br", "-4", "addr", "show", "dev", "edge")
+			in(sink.name+" reverse FIB", sink.pid, "ip", "-4", "route", "get", src, "from", peer)
+			in(sink.name+" rp_filter", sink.pid, "sysctl", "net.ipv4.conf.all.rp_filter", "net.ipv4.conf.edge.rp_filter")
+			in(sink.name+" receive counters", sink.pid, "nstat", "-asz", "TcpExtIPReversePathFilter", "IpInAddrErrors", "UdpInDatagrams")
+		}
+	}
+	sequence := 0
+	probe := func(from, src, port, wantTail, wantWAN string, roundTrip bool) bool {
+		t.Helper()
+		sequence++
+		payload := "probe-" + strconv.Itoa(sequence)
+		listen := func(ns string, echo bool) (*bufio.Scanner, func(), func()) {
+			scan, start, wait := launch("nsenter", "-t", ns, "-n", "python3", "-c", receiver, peer, strconv.FormatBool(echo), payload)
+			if !scan.Scan() || scan.Text() != "ready" {
+				wait()
+				t.Fatal("receiver could not bind in the requested namespace")
+			}
+			return scan, start, wait
+		}
+		tail, startTail, waitTail := listen(tailNS, roundTrip)
+		defer waitTail()
+		wan, startWAN, waitWAN := listen(wanNS, false)
+		defer waitWAN()
+		startTail()
+		startWAN()
+		ok := true
+		if out, err := query("nsenter", "-t", from, "-n", "python3", "-c", sender, src, peer, port, strconv.FormatBool(roundTrip), payload); err != nil {
+			t.Errorf("sender %s:%s: %v (%s)", src, port, err, out)
+			ok = false
+		}
+		for _, target := range []struct {
+			where, want string
+			scan        *bufio.Scanner
+		}{{"tail", wantTail, tail}, {"WAN", wantWAN, wan}} {
+			if !target.scan.Scan() || target.scan.Text() != target.want {
+				t.Errorf("%s from %s:%s: received %q, want %q", target.where, src, port, target.scan.Text(), target.want)
+				ok = false
+			}
+		}
+		if !ok {
+			diagnose(from, src)
+		}
+		return ok
+	}
+	// Verify both un-NATed paths before installing any Sailvia policy. Use
+	// distinct ports so these controls do not seed the tested conntrack tuple.
+	guestOK := probe(guestNS, selected, "40991", selected, "-", false)
+	wanOK := probe(lanNS, notSelected, "40992", "-", notSelected, false)
+	if !guestOK || !wanOK {
+		t.Fatal("fixture failed un-NATed positive controls before Sailvia was installed")
+	}
+	t.Log("fixture controls received un-NATed UDP on guest → tail and LAN → WAN")
+
 	lan := privateTestScope()
 	lan.private.Sources = append(lan.private.Sources, testPrivateRule.From)
 	rules, err := lan.private.rules()
@@ -138,51 +269,6 @@ func TestPrivateTunnelKernelFirewall(t *testing.T) {
 	expected, err := privateFingerprints(run("iptables-save"))
 	check(err)
 	check(openPrivatePolicy(marker, rules))
-
-	const receiver = `import socket, sys
-s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-s.bind((sys.argv[1], 43001))
-s.settimeout(1.0)
-print('ready', flush=True)
-try:
-    data, remote = s.recvfrom(2048)
-    assert data == b'probe'
-    if sys.argv[2] == 'true':
-        s.sendto(data, remote)
-    print(remote[0], flush=True)
-except TimeoutError:
-    print('-', flush=True)`
-	const sender = `import socket, sys
-s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-s.bind((sys.argv[1], int(sys.argv[3])))
-s.settimeout(0.9)
-s.sendto(b'probe', (sys.argv[2], 43001))
-if sys.argv[4] == 'true':
-    assert s.recvfrom(2048) == (b'probe', (sys.argv[2], 43001))`
-	probe := func(from, src, port, wantTail, wantWAN string, roundTrip bool) {
-		t.Helper()
-		listen := func(ns string, echo bool) (*bufio.Scanner, func()) {
-			scan, wait := launch("nsenter", "-t", ns, "-n", "python3", "-c", receiver, peer, strconv.FormatBool(echo))
-			if !scan.Scan() || scan.Text() != "ready" {
-				wait()
-				t.Fatal("receiver could not start")
-			}
-			return scan, wait
-		}
-		tail, waitTail := listen(tailNS, roundTrip)
-		defer waitTail()
-		wan, waitWAN := listen(wanNS, false)
-		defer waitWAN()
-		run("nsenter", "-t", from, "-n", "python3", "-c", sender, src, peer, port, strconv.FormatBool(roundTrip))
-		for _, target := range []struct {
-			where, want string
-			scan        *bufio.Scanner
-		}{{"tail", wantTail, tail}, {"WAN", wantWAN, wan}} {
-			if !target.scan.Scan() || target.scan.Text() != target.want {
-				t.Errorf("%s from %s:%s: received %q, want %q", target.where, src, port, target.scan.Text(), target.want)
-			}
-		}
-	}
 	remove := func(chain legacyChain) {
 		t.Helper()
 		check(chain.restore(fmt.Sprintf("*%s\n-D %s\n-F %s\n-X %s\nCOMMIT\n", chain.table, chain.jump(), chain.name, chain.name), false))
@@ -224,7 +310,7 @@ if sys.argv[4] == 'true':
 	}
 	check(removePrivatePolicy(marker))
 	probe(lanNS, selected, "41005", "-", selected, false)
-	if run("ip", "-4", "rule", "show") != originalPolicy || !strings.Contains(run("iptables-save"), "-A OTHER_FORWARD -j RETURN") {
+	if run("ip", "-4", "rule", "show") != originalPolicy || !strings.Contains(run("iptables-save"), sentinel) {
 		t.Fatal("changed unrelated firewall or policy rules")
 	}
 }
