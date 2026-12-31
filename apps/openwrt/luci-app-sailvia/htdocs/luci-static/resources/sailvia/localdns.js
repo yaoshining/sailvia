@@ -6,8 +6,7 @@ const { el, box, btn, title, badge, notice, field, select } = w;
 const copy = records => records.map(r => ({ ...r }));
 
 function panel(app) {
-	const card = box('sv-card sv-pad sv-stack', title('本地 DNS 管理'),
-		notice('neutral', '仅独立解析 · 未接入 LAN 接管', '不改变系统 DNS、DHCP 或代理。仅已授权管理员可在此探测已提交记录。'));
+	const card = box('sv-card sv-pad sv-stack', title('本地 DNS 管理'));
 	if (app.status.captureAvailable === false || !app.canWrite) {
 		card.append(el('p', {}, app.status.captureAvailable === false ? '此构建锁定本地 DNS 管理。' : '需要 Sailvia 写权限。'));
 		return card;
@@ -63,6 +62,9 @@ function panel(app) {
 			body.replaceChildren(reload, feedback, ...(current?.problem ? [notice('error', current.problem)] : []));
 			return;
 		}
+		const path = current.captured ?
+			notice('neutral', '已接入所选 IPv4 客户端 · 实验性', '仅匹配启用的完整域名；停用时转交原解析器。不改变系统 DNS、DHCP 或代理。') :
+			notice('neutral', '仅独立解析 · 未接入 LAN 接管', '仅已授权管理员可在此探测已提交记录。');
 		const status = current.enabled ? current.problem ? badge('未通过检查', 'warn') :
 			current.running ? badge('独立解析器运行中', 'ok') : badge('等待恢复', 'warn') : badge('已停用', 'neutral');
 		const apply = (enabled, records) => act('localDNSApply', [{ revision: current.revision, enabled, records }], load,
@@ -144,7 +146,7 @@ function panel(app) {
 			output.value = JSON.stringify(current.records || [], null, 2);
 			details.append(output);
 		}
-		body.replaceChildren(box('sv-between', status, el('small', {}, '本地修订 v' + current.revision)),
+		body.replaceChildren(path, box('sv-between', status, el('small', {}, '本地修订 v' + current.revision)),
 			...(current.problem ? [notice('warn', current.problem)] : []), feedback,
 			el('label', { class: 'sv-flex' }, toggle, '启用独立解析器（提交后生效）'),
 			box('sv-actions', save, reload, retry, stop), box('sv-between', search, add), rows,

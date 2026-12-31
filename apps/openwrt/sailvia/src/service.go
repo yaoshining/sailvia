@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -61,6 +62,8 @@ type service struct {
 	active     *engine
 	lastError  *failure
 	localDNS   *localDNSRuntime
+	captureDNS bool // immutable once serve starts
+	dnsIngress *captureDNSIngress
 	transition func(*Snapshot) error
 }
 
@@ -125,6 +128,9 @@ func (s *service) validate(snapshot *Snapshot) (map[string]any, error) {
 	cfg, err := compileConfig(snapshot, dataDir, s.coreSocket)
 	if err != nil {
 		return nil, err
+	}
+	if s.captureDNS {
+		cfg["dns"].(map[string]any)["listen"] = dnsCoreFallback.String()
 	}
 	path := filepath.Join(s.dir, "check.json")
 	if err := writeJSON(path, cfg); err != nil {
@@ -207,7 +213,7 @@ func (s *service) launch(cfg map[string]any, dataDir string) error {
 		}
 		if coreRequest(s.coreSocket, http.MethodGet, "/version", "", &version) == nil && version.Version != "" &&
 			coreRequest(s.coreSocket, http.MethodGet, "/configs", "", &config) == nil && config.TProxy == 17891 {
-			if ownsListeners(e.cmd.Process.Pid) {
+			if ownsListeners(e.cmd.Process.Pid, s.captureDNS) {
 				e.version = version.Version
 				return nil
 			}
@@ -216,7 +222,7 @@ func (s *service) launch(cfg map[string]any, dataDir string) error {
 	return errors.New("Mihomo 控制端或透明代理监听未通过健康检查")
 }
 
-func ownsListeners(pid int) bool {
+func ownsListeners(pid int, capturedDNS bool) bool {
 	fds, _ := filepath.Glob(fmt.Sprintf("/proc/%d/fd/*", pid))
 	inodes := map[string]bool{}
 	for _, path := range fds {
@@ -224,6 +230,7 @@ func ownsListeners(pid int) bool {
 			inodes[value] = true
 		}
 	}
+	fallback := fmt.Sprintf("%08X:45E5", binary.NativeEndian.Uint32([]byte{127, 0, 0, 1}))
 	for _, protocol := range []string{"tcp", "udp"} {
 		state := map[string]string{"tcp": "0A", "udp": "07"}[protocol]
 		listeners := map[string]bool{}
@@ -234,12 +241,20 @@ func ownsListeners(pid int) bool {
 				if len(fields) > 9 && fields[3] == state && inodes["socket:["+fields[9]+"]"] {
 					_, port, _ := strings.Cut(fields[1], ":")
 					listeners[port] = true
+					listeners[fields[1]] = true
 				}
 			}
 		}
-		if !listeners["45E3"] || !listeners["45E4"] {
+		if !listeners["45E3"] { // 17891 TPROXY
 			return false
-		} // 17891, 17892
+		}
+		if capturedDNS {
+			if !listeners[fallback] || listeners["45E4"] { // only loopback 17893, not capture port
+				return false
+			}
+		} else if !listeners["45E4"] { // original 17892
+			return false
+		}
 	}
 	return true
 }
@@ -250,6 +265,8 @@ func (s *service) stopRuntime() error {
 	if buildMode != "full" {
 		return nil
 	}
+	s.dnsIngress.close()
+	s.dnsIngress = nil
 	if e := s.active; e != nil {
 		_ = e.cmd.Process.Signal(syscall.SIGTERM)
 		select {
@@ -273,6 +290,11 @@ func (s *service) preflight(snapshot *Snapshot) (map[string]any, scope, error) {
 	lan.ports = snapshot.Settings.Ports
 	lan.openAIQUIC = snapshot.Settings.OpenAIQUIC
 	lan.router = snapshot.Settings.Router
+	if s.captureDNS {
+		if err := s.preflightCaptureDNS(snapshot, lan); err != nil {
+			return nil, scope{}, err
+		}
+	}
 	if err := lan.ports.validate(); err != nil {
 		return nil, scope{}, err
 	}
@@ -313,13 +335,24 @@ func (s *service) switchRuntime(snapshot *Snapshot) error {
 	if err := checkConflicts(s.active.cmd.Process.Pid, &lan); err != nil {
 		return err
 	}
+	return s.attachNetwork(lan)
+}
+
+func (s *service) attachNetwork(lan scope) error {
+	var err error
+	if s.captureDNS {
+		s.dnsIngress, err = startCaptureDNS(lan, s.localDNS.manager)
+		if err != nil {
+			return err
+		}
+	}
 	if err := enableNetwork(lan); err != nil {
 		return err
 	}
 	if firewallBackend == "fw3" {
 		s.active.legacyRules, err = legacyFingerprint(lan.router)
-	} else if lan.router {
-		s.active.legacyRules, err = nftFingerprint()
+	} else if lan.router || s.captureDNS {
+		s.active.legacyRules, err = nftFingerprint(lan.router)
 	}
 	return err
 }

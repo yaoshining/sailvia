@@ -1,6 +1,6 @@
 # 隔离验证计划
 
-所有文件位于临时目录，所有进程只监听 loopback 高端口，无真实 router、NAS、生产 DNS、账户或捕获改动。
+早期 fixture 仅使用临时目录和 loopback；第三阶段仅在新的 Linux 网络、PID 与挂载命名空间中创建虚拟 LAN 及捕获规则，无真实 router、NAS、生产 DNS、账户或宿主机捕获改动。
 
 | 场景 | 证据 / 通过条件 |
 | --- | --- |
@@ -59,4 +59,4 @@ node --test scripts/openwrt-localdns-ui-test.cjs
 
 `Local DNS fixtures` 保留 Ubuntu 独立 loopback race 用例，并增设 `OpenWrt rootfs + authenticated local DNS`。后者编译 Linux daemon，使用固定摘要的官方 OpenWrt 24.10.6 x86_64 rootfs，直接放入临时二进制、项目 rpcd 插件和真实 ACL。测试只在 `--network none` 的 Docker 中运行，并校验独立 mount/net namespace、仅 `lo`、无默认路由；不安装 IPK，不接触任何设备。完整 SDK 包工作流用于以 `main` 为目标的 PR 和手动运行，不在叠加 PR 重复执行。
 
-真实 `uhttpd` → `ubus` → `rpcd` 会话验证匿名和只读拒绝、写权限才可 CRUD；Linux root daemon 启动 `nobody` 子进程，SIGKILL 父进程后验证 worker 退出、新 daemon 仍可恢复已提交快照。比较独立系统 DNS fixture 进程/答案、DHCP/防火墙配置哈希、原节点、nft 与策略路由。没有模拟真实 DHCP 续租、RA 数据面、fw3/fw4 LAN 捕获或 E20C 安装。这个 workflow 不在 Darwin 执行，是否通过以叠加 PR 的实际 CI 结果为准。
+真实 `uhttpd` → `ubus` → `rpcd` 会话验证匿名和只读拒绝、写权限才可 CRUD；Linux root daemon 启动 `nobody` 子进程，SIGKILL 父进程后验证 worker 退出、新 daemon 仍可恢复已提交快照。比较独立系统 DNS fixture 进程/答案、DHCP/防火墙配置哈希、原节点、nft 与策略路由。没有模拟真实 DHCP 续租、RA 数据面、fw3/fw4 LAN 捕获或 E20C 安装。#8 精确提交 `2bcaf8bdf0b69d9a682099c8cd0642a333f3b8b4` 的 Linux CI run `53037384164` 中，loopback 与 OpenWrt rootfs/authenticated 两个 job 均成功。

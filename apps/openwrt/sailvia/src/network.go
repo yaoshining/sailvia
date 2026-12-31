@@ -38,6 +38,7 @@ type scope struct {
 	device     string
 	iface      string
 	subnets    []string
+	dnsIPv4    netip.Addr // valid only for a single IPv4 LAN address
 }
 
 var interfaceName = regexp.MustCompile("^[a-zA-Z0-9_.-]{1,15}$")
@@ -80,6 +81,9 @@ func parseLAN(device string, blob []byte) (scope, error) {
 		router, err := netip.ParseAddr(addr.Address)
 		if err != nil || !router.Is4() || addr.Mask < 1 || addr.Mask > 32 {
 			return scope{}, errors.New("无法确认 LAN 直连网段")
+		}
+		if len(lan.IPv4) == 1 {
+			selected.dnsIPv4 = router
 		}
 		subnet := netip.PrefixFrom(router, addr.Mask).Masked()
 		selected.subnets = append(selected.subnets, subnet.String())
@@ -362,10 +366,12 @@ add rule inet %[1]s output th dport { 53, 17891, 17892 } return
 `, ownTable, bypassMark, strings.Join(s.excludes(), ", "), limits("output", true), mark)
 }
 
-func nftFingerprint() ([32]byte, error) {
+func nftFingerprint(router bool) ([32]byte, error) {
 	output, err := command("", "nft", "-s", "list", "table", "inet", ownTable)
-	if err != nil || !bytes.Contains(output, []byte("hook output")) || !bytes.Contains(output, []byte("tproxy ip")) {
-		return [32]byte{}, errors.New("路由器本机接管规则已丢失")
+	if err != nil || (router && !bytes.Contains(output, []byte("hook output"))) ||
+		!bytes.Contains(output, []byte("hook input")) || !bytes.Contains(output, []byte("redirect to :17892")) ||
+		!bytes.Contains(output, []byte("tproxy ip")) {
+		return [32]byte{}, errors.New("nftables 接管或端口保护规则已丢失")
 	}
 	return sha256.Sum256(output), nil
 }

@@ -455,18 +455,24 @@ func (s *service) supervise(ctx context.Context) {
 		s.mu.Lock()
 		if s.active != nil {
 			var reason error
+			var dnsFailed <-chan struct{}
+			if s.dnsIngress != nil {
+				dnsFailed = s.dnsIngress.failed
+			}
 			select {
 			case <-s.active.done:
 				reason = errors.New("Mihomo 已退出")
+			case <-dnsFailed:
+				reason = errors.New("接管 DNS 监听已退出")
 			default:
 				router := s.state.Active != nil && s.state.Active.Settings.Router
-				if firewallBackend == "fw3" || router {
+				if firewallBackend == "fw3" || router || s.captureDNS {
 					var fingerprint [32]byte
 					var err error
 					if firewallBackend == "fw3" {
 						fingerprint, err = legacyFingerprint(router)
 					} else {
-						fingerprint, err = nftFingerprint()
+						fingerprint, err = nftFingerprint(router)
 					}
 					if err != nil {
 						reason = err
@@ -513,7 +519,14 @@ func serve() error {
 		if err := cleanupNetwork(); err != nil {
 			s.record("启动清理", err)
 		}
+		var err error
+		s.captureDNS, err = captureDNSRequested(stateDir)
+		if err != nil {
+			return err
+		}
 	}
+	s.startLocalDNS(ctx, stateDir)
+	defer s.localDNS.close()
 	if state, err := readState(s.statePath); err == nil {
 		s.state = state
 		if buildMode == "full" && state.Enabled && state.Active != nil {
@@ -544,7 +557,6 @@ func serve() error {
 		_ = s.stopRuntime()
 		return err
 	}
-	s.startLocalDNS(ctx, stateDir)
 	server := &http.Server{Handler: s, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 48 * time.Second}
 	go s.supervise(ctx)
 	if buildMode == "full" {
@@ -556,7 +568,6 @@ func serve() error {
 	s.mu.Lock()
 	s.stopping = true
 	s.mu.Unlock()
-	s.localDNS.close()
 	s.mu.Lock()
 	stopErr := s.stopRuntime()
 	s.mu.Unlock()

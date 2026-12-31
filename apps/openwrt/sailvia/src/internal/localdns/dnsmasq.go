@@ -226,7 +226,11 @@ func (g *generation) checkA(ctx context.Context, network string, q *dns.Msg, ip 
 }
 
 func exchange(ctx context.Context, network, addr string, q *dns.Msg) (*dns.Msg, error) {
-	client := &dns.Client{Net: network, Timeout: queryTimeout}
+	return exchangeTimeout(ctx, network, addr, q, queryTimeout)
+}
+
+func exchangeTimeout(ctx context.Context, network, addr string, q *dns.Msg, limit time.Duration) (*dns.Msg, error) {
+	client := &dns.Client{Net: network, Timeout: limit}
 	resp, _, err := client.ExchangeContext(ctx, q, addr)
 	if err != nil {
 		return nil, err
